@@ -21,7 +21,8 @@ Die Daten stammen aus der JSON-Schnittstelle der öffentlichen Luftgütekarte au
 jederzeit ändern oder wegfallen – die Integration liest sie so, wie es die Kartenanwendung
 selbst tut. Gelesen werden zwei Mittelungszeiträume, der Halbstundenmittelwert (HMW) und der
 Tagesmittelwert (TMW). Jeder Schadstoff und Zeitraum wird einzeln und mit kurzer Pause
-dazwischen abgefragt, ein einzelner Fehlschlag legt die Station nicht lahm.
+dazwischen abgefragt, ein einzelner Fehlschlag legt die Station nicht lahm. Nur der
+Einrichtungsdialog stellt zwei Abfragen gleichzeitig, weil dabei jemand wartet.
 
 **Abgefragt wird nicht pro Station, sondern pro Rechteck.** Die Schnittstelle liefert zu einem
 geografischen Rechteck alle Stationen darin, deshalb holt die Integration alle eingerichteten
@@ -367,7 +368,8 @@ Messstation wird ein Eintrag angelegt. Die Messstelle kann auf zwei Wegen gesuch
   den gewünschten Suchradius ziehen (Standard 15 km, maximal 100 km). Alle Messstellen im
   Kreis werden nach Entfernung sortiert aufgelistet, die nächstgelegene zuerst.
 - **Nach Stationsname** – einen Teil des Namens oder der Adresse eingeben, z. B. `Graz` oder
-  `Stephansplatz`.
+  `Stephansplatz`. Zuerst kommen Stationen, in deren Namen ein Wort mit dem Suchbegriff
+  beginnt, die nächstgelegene davon ganz oben.
 
 Die Trefferliste zeigt bereits, welche Werte jede Station liefert. Nach der Auswahl folgt eine
 Detailansicht mit Adresse, Betreiber, Entfernung und den aktuellen Messwerten aller
