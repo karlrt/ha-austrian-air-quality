@@ -42,6 +42,12 @@ REQUEST_TIMEOUT = 30
 # out by this many seconds.
 REQUEST_DELAY = 0.3
 
+# How many queries the setup dialog keeps open at a time, because somebody is
+# waiting for it. The source works on about two at once: measured on 2026-12-22
+# with the whole of Austria, three or seven took just as long. The regular
+# updates have time and stay with one after the other.
+SEARCH_PARALLEL = 2
+
 EARTH_RADIUS_KM = 6371.0
 
 # The interface currently answers in English. The German abbreviations that
@@ -132,6 +138,23 @@ def parse_measurement_time(raw: str | None) -> datetime | None:
         return None
 
 
+def match_rank(query: str, name: str, address: str = "") -> int | None:
+    """How well a station fits a search term, 0 being best, None not at all.
+
+    The name counts before the address, otherwise a "Klagenfurter Straße" in
+    another town outranks the stations actually called Klagenfurt. Within each
+    of the two, the start of a word counts before the middle of one: "Linz" is
+    meant to find Linz before Glinzendorf.
+    """
+    term = re.escape(query.strip().casefold())
+    for rank, text in enumerate((name.casefold(), address.casefold())):
+        if re.search(rf"(?<!\w){term}", text):
+            return 2 * rank
+        if re.search(term, text):
+            return 2 * rank + 1
+    return None
+
+
 def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Great-circle distance between two points in kilometres."""
     d_lat = radians(lat2 - lat1)
@@ -141,26 +164,6 @@ def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
         + cos(radians(lat1)) * cos(radians(lat2)) * sin(d_lon / 2) ** 2
     )
     return 2 * EARTH_RADIUS_KM * asin(sqrt(a))
-
-
-def bbox_around(
-    latitude: float, longitude: float, radius_km: float
-) -> tuple[float, float, float, float]:
-    """Bounding box around a point, as (lat_start, lat_end, lng_start, lng_end).
-
-    A rough kilometre-to-degree conversion is entirely sufficient here; the box
-    only pre-filters the stations, the exact radius is applied afterwards.
-    """
-    km_per_degree_lat = 111.0
-    lat_delta = radius_km / km_per_degree_lat
-    lon_scale = max(cos(radians(latitude)), 0.1)
-    lon_delta = radius_km / (km_per_degree_lat * lon_scale)
-    return (
-        latitude - lat_delta,
-        latitude + lat_delta,
-        longitude - lon_delta,
-        longitude + lon_delta,
-    )
 
 
 @dataclass(slots=True)
@@ -325,7 +328,9 @@ class AustrianAirQualityApi:
         Austria, where every additional averaging period means another large
         response.
         """
-        stations = await self._async_collect(bbox or AT_BBOX, queries=SEARCH_QUERIES)
+        stations = await self._async_collect(
+            bbox or AT_BBOX, queries=SEARCH_QUERIES, parallel=SEARCH_PARALLEL
+        )
         return sorted(stations.values(), key=lambda station: station.station_name)
 
     async def async_fetch_station_data(
@@ -360,6 +365,7 @@ class AustrianAirQualityApi:
             bbox,
             station_ids=(station_id,),
             queries=ALL_QUERIES if queries is None else queries,
+            parallel=SEARCH_PARALLEL,
         )
         return stations.get(station_id)
 
@@ -388,6 +394,7 @@ class AustrianAirQualityApi:
         bbox: tuple[float, float, float, float],
         station_ids: Collection[str] | None = None,
         queries: Sequence[tuple[str, str]] = ALL_QUERIES,
+        parallel: int = 1,
     ) -> dict[str, AustrianAirQualityStation]:
         """Query a plan for a bounding box and group the results by station.
 
@@ -399,23 +406,35 @@ class AustrianAirQualityApi:
         plan = _queries(queries)
         if not plan:
             return {}
-        failures = 0
+        answers: list[dict[str, AustrianAirQualityMeasurement] | None]
+        answers = [None] * len(plan)
+        waiting = iter(enumerate(plan))
 
-        for index, (key, component, api_meantype) in enumerate(plan):
-            if index:
-                await asyncio.sleep(REQUEST_DELAY)
-            try:
-                measurements = await self._async_fetch_pollutant(
-                    bbox, component, api_meantype
-                )
-            except AustrianAirQualityApiError as err:
-                _LOGGER.warning(
-                    "Error retrieving %s/%s: %s", component, api_meantype, err
-                )
-                failures += 1
-                continue
+        async def _work_through() -> None:
+            """Take queries off the plan, with a pause between two of them."""
+            first = True
+            for index, (_, component, api_meantype) in waiting:
+                if not first:
+                    await asyncio.sleep(REQUEST_DELAY)
+                first = False
+                try:
+                    answers[index] = await self._async_fetch_pollutant(
+                        bbox, component, api_meantype
+                    )
+                except AustrianAirQualityApiError as err:
+                    _LOGGER.warning(
+                        "Error retrieving %s/%s: %s", component, api_meantype, err
+                    )
 
-            for measurement in measurements.values():
+        await asyncio.gather(*(_work_through() for _ in range(parallel)))
+        if all(answer is None for answer in answers):
+            raise AustrianAirQualityConnectionError(
+                "None of the air quality requests succeeded"
+            )
+
+        # Put together in the order of the plan, whichever answer came first.
+        for (key, _, _), measurements in zip(plan, answers):
+            for measurement in (measurements or {}).values():
                 if station_ids is not None and measurement.station_id not in station_ids:
                     continue
                 station = stations.get(measurement.station_id)
@@ -431,11 +450,6 @@ class AustrianAirQualityApi:
                     )
                     stations[measurement.station_id] = station
                 station.measurements[key] = measurement
-
-        if failures == len(plan):
-            raise AustrianAirQualityConnectionError(
-                "None of the air quality requests succeeded"
-            )
 
         return stations
 

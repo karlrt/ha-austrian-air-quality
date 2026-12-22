@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import voluptuous as vol
@@ -37,10 +37,11 @@ from . import selection
 from .api import (
     AustrianAirQualityApi,
     AustrianAirQualityApiError,
+    AustrianAirQualityConnectionError,
     AustrianAirQualityMeasurement,
     AustrianAirQualityStation,
-    bbox_around,
     distance_km,
+    match_rank,
 )
 from .const import (
     AT_BBOX,
@@ -208,6 +209,8 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
         self._candidates: list[AnyStation] = []
         self._distances: dict[str, float] = {}
         self._all_stations: list[AustrianAirQualityStation] | None = None
+        self._station_search: asyncio.Task[list[AustrianAirQualityStation]] | None
+        self._station_search = None
         self._selected: AustrianAirQualityStation | None = None
         self._prefetch: asyncio.Task[AustrianAirQualityStation | None] | None = None
         self._prefetch_for: str | None = None
@@ -220,7 +223,13 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Let the user pick how to look for a station."""
+        """Let the user pick how to look for a station.
+
+        Both ways need the same list, and it takes the source several seconds
+        to deliver it. Asking for it now lets most of that pass while the user
+        is still busy with the map or the search term.
+        """
+        self._start_station_search()
         return self.async_show_menu(
             step_id="user", menu_options=["location", "name"]
         )
@@ -237,13 +246,9 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
             longitude = float(location[CONF_LONGITUDE])
             radius_km = float(user_input[CONF_RADIUS])
 
-            api = AustrianAirQualityApi(async_get_clientsession(self.hass))
-            stations = await self._async_both_networks(
-                api.async_get_stations(bbox_around(latitude, longitude, radius_km))
-            )
-            # The bounding box is a rectangle, so cut it back to the circle the
-            # user actually drew on the map. The radiation network always
-            # answers for the whole country, so it needs the same cut.
+            stations = await self._async_both_networks()
+            # Both lists cover the whole country, so cut them back to the
+            # circle the user actually drew on the map.
             self._distances = {}
             within: list[AnyStation] = []
             for station in stations:
@@ -301,27 +306,25 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            query = str(user_input[CONF_QUERY]).strip().casefold()
-            stations = await self._async_both_networks(self._async_all_stations())
+            query = str(user_input[CONF_QUERY])
+            stations = await self._async_both_networks()
             # The address is searched as well, so that a municipality or a
-            # district finds the station standing there. Those hits are ranked
-            # behind the ones carrying the term in their name, otherwise a
-            # "Klagenfurter Straße" in another town outranks the stations
-            # actually called Klagenfurt. Radiation stations publish no
-            # address, so for them the name is all there is.
+            # district finds the station standing there. Radiation stations
+            # publish no address, so for them the name is all there is.
             matches: list[AnyStation] = []
-            by_name: set[str] = set()
+            ranks: dict[str, int] = {}
             for station in stations:
-                if query in _name(station).casefold():
-                    by_name.add(_unique_id(station))
-                elif (
-                    isinstance(station, RadiationStation)
-                    or query not in (station.location or "").casefold()
-                ):
-                    continue
-                matches.append(station)
+                address = (
+                    ""
+                    if isinstance(station, RadiationStation)
+                    else station.location or ""
+                )
+                rank = match_rank(query, _name(station), address)
+                if rank is not None:
+                    ranks[_unique_id(station)] = rank
+                    matches.append(station)
 
-            # Within each of the two groups the nearest station to home comes
+            # Among equally good matches the nearest station to home comes
             # first, so the closest "Graz ..." is the one offered.
             self._distances = self._distances_from_home(matches)
             remaining = self._drop_configured(matches)
@@ -333,7 +336,7 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._candidates = sorted(
                     remaining,
                     key=lambda station: (
-                        _unique_id(station) not in by_name,
+                        ranks[_unique_id(station)],
                         self._distances.get(_unique_id(station), float("inf")),
                     ),
                 )
@@ -683,6 +686,8 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
         itself.
         """
         self._cancel_prefetch()
+        if self._station_search is not None:
+            self._station_search.cancel()
 
     def _picker_label(self, station: AnyStation) -> str:
         """One line of the picker: name, distance and what is measured."""
@@ -727,16 +732,16 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
             return "cannot_connect"
         return "all_configured" if found else "no_stations"
 
-    async def _async_both_networks(
-        self, air_quality: Awaitable[list[AustrianAirQualityStation]]
-    ) -> list[AnyStation]:
+    async def _async_both_networks(self) -> list[AnyStation]:
         """Stations of both networks, asked at the same time.
 
         They are run by different operators, so one being down is no reason to
         withhold the other. Which one was missing is kept for the picker.
         """
         results = await asyncio.gather(
-            air_quality, self._async_radiation_stations(), return_exceptions=True
+            self._async_all_stations(),
+            self._async_radiation_stations(),
+            return_exceptions=True,
         )
         self._unreachable = None
         stations: list[AnyStation] = []
@@ -763,9 +768,34 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_all_stations(self) -> list[AustrianAirQualityStation]:
         """All reporting stations in Austria, fetched at most once per flow."""
         if self._all_stations is None:
-            api = AustrianAirQualityApi(async_get_clientsession(self.hass))
-            self._all_stations = await api.async_get_stations(AT_BBOX)
+            search = self._start_station_search()
+            try:
+                # Shielded, so that a request the browser gave up on leaves the
+                # search running for the next one.
+                self._all_stations = await asyncio.shield(search)
+            except asyncio.CancelledError:
+                if not search.cancelled():
+                    raise
+                raise AustrianAirQualityConnectionError(
+                    "The station search was abandoned"
+                ) from None
         return self._all_stations
+
+    def _start_station_search(self) -> asyncio.Task[list[AustrianAirQualityStation]]:
+        """The running or finished search, a new one if the last one failed."""
+        search = self._station_search
+        if search is None or (
+            search.done() and (search.cancelled() or search.exception() is not None)
+        ):
+            api = AustrianAirQualityApi(async_get_clientsession(self.hass))
+            search = self.hass.async_create_background_task(
+                api.async_get_stations(AT_BBOX), f"{DOMAIN} station search"
+            )
+            # A flow closed early never collects the result. Looking at it here
+            # keeps asyncio from reporting a failure as unnoticed.
+            search.add_done_callback(lambda task: task.cancelled() or task.exception())
+            self._station_search = search
+        return search
 
 
 class AustrianAirQualityOptionsFlow(OptionsFlow):
