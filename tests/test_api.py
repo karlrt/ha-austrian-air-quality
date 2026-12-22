@@ -1,4 +1,4 @@
-"""Unit tests for the timestamp parsing of the map interface client.
+"""Unit tests for the parsing and query order of the map interface client.
 
 ``api`` imports its siblings and ``aiohttp``, so it cannot be loaded from its
 file alone. A stand-in package is registered under a name of its own and
@@ -11,12 +11,15 @@ missing. Nothing here touches the network, so the stub is never called:
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import importlib
 import sys
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 _PACKAGE = "austrian_air_quality_under_test"
 _SOURCE = (
@@ -199,6 +202,95 @@ class TestParseMeasurement(unittest.TestCase):
         self.assertEqual(measurement.station_name, "S1")
         self.assertIsNone(measurement.latitude)
         self.assertIsNone(measurement.measured_at)
+
+
+class TestMatchRank(unittest.TestCase):
+    """Which stations a search term finds, and which of them come first."""
+
+    def test_start_of_a_word_beats_the_middle_of_one(self) -> None:
+        self.assertEqual(api.match_rank("Linz", "Linz Neue Welt"), 0)
+        self.assertEqual(
+            api.match_rank("Linz", "Groß-Enzersdorf - Glinzendorf"), 1
+        )
+
+    def test_any_word_of_the_name_counts(self) -> None:
+        for query in ("radetzky", "Enzersdorf", "neusiedl/see", "SÜD t"):
+            name = "Wien-Radetzkystrasse Groß-Enzersdorf Neusiedl/See Süd Tiergarten"
+            with self.subTest(query=query):
+                self.assertEqual(api.match_rank(query, name), 0)
+
+    def test_name_beats_address(self) -> None:
+        street = "Klagenfurter Straße 1"
+        self.assertEqual(api.match_rank("klagenfurt", "Klagenfurt", street), 0)
+        self.assertEqual(api.match_rank("klagenfurt", "Villach", street), 2)
+        self.assertEqual(api.match_rank("furt", "Villach", street), 3)
+        self.assertEqual(api.match_rank("furt", "Klagenfurt", "Furtweg"), 1)
+
+    def test_no_match(self) -> None:
+        self.assertIsNone(api.match_rank("Graz", "Linz Neue Welt", "Hauptplatz"))
+
+    def test_term_is_taken_literally(self) -> None:
+        self.assertIsNone(api.match_rank(".*", "Linz Neue Welt"))
+        self.assertEqual(api.match_rank(" St. P", "St. Pölten LRG"), 0)
+        self.assertEqual(api.match_rank("(", "Linz (alt)"), 0)
+
+
+class TestCollect(unittest.IsolatedAsyncioTestCase):
+    """How the queries of a plan are spread out and put back together."""
+
+    PLAN = [("pm10", "current"), ("no2", "current"), ("o3", "current")]
+
+    def setUp(self) -> None:
+        patcher = mock.patch.object(api, "REQUEST_DELAY", 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.client = api.AustrianAirQualityApi(session=None)
+        self.open = self.most_open = 0
+        self.failing: set[str] = set()
+        self.client._async_fetch_pollutant = self._fetch
+
+    async def _fetch(self, bbox, component, meantype):
+        self.open += 1
+        self.most_open = max(self.most_open, self.open)
+        # The first query answers last, so the order has to be restored.
+        for _ in range(10 if component.startswith("PM10") else 1):
+            await asyncio.sleep(0)
+        self.open -= 1
+        if component in self.failing:
+            raise api.AustrianAirQualityConnectionError("no answer")
+        return {
+            "06:1": api.AustrianAirQualityMeasurement(
+                **{
+                    field.name: None
+                    for field in dataclasses.fields(api.AustrianAirQualityMeasurement)
+                }
+                | {"station_id": "06:1", "station_name": component}
+            )
+        }
+
+    async def _collect(self, parallel: int):
+        return await self.client._async_collect(
+            (0, 1, 0, 1), queries=self.PLAN, parallel=parallel
+        )
+
+    async def test_updates_ask_one_after_the_other(self) -> None:
+        await self._collect(1)
+        self.assertEqual(self.most_open, 1)
+
+    async def test_the_search_asks_two_at_a_time(self) -> None:
+        stations = await self._collect(2)
+        self.assertEqual(self.most_open, 2)
+        self.assertEqual(list(stations["06:1"].measurements), ["pm10", "no2", "o3"])
+
+    async def test_one_failure_only_costs_its_own_value(self) -> None:
+        self.failing = {"NO2"}
+        stations = await self._collect(2)
+        self.assertEqual(list(stations["06:1"].measurements), ["pm10", "o3"])
+
+    async def test_nothing_but_failures_is_an_error(self) -> None:
+        self.failing = {"PM10_K", "NO2", "O3"}
+        with self.assertRaises(api.AustrianAirQualityConnectionError):
+            await self._collect(2)
 
 
 if __name__ == "__main__":

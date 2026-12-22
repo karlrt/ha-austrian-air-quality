@@ -21,7 +21,8 @@ Data comes from the JSON interface of the public air quality map at
 without notice – the integration reads it the same way the map application does. Two
 averaging periods are read, the half-hourly mean (HMW) and the daily mean (TMW). Every
 pollutant and period is requested separately, with a short delay in between, and a single
-failing request does not take the whole station down.
+failing request does not take the whole station down. Only the setup dialog sends two requests
+at a time, because someone is waiting for it.
 
 **Requests go by rectangle, not by station.** The interface answers for a geographic
 rectangle with every station inside it, so the integration fetches all configured stations
@@ -355,7 +356,8 @@ measurement station. Stations can be found in two ways:
   search radius (default 15 km, at most 100 km). All stations inside the circle are listed by
   distance, nearest first.
 - **By station name** – enter part of a station name or address, e.g. `Graz` or
-  `Stephansplatz`.
+  `Stephansplatz`. Stations whose name has a word starting with the search term come first,
+  the nearest of them at the top.
 
 The result list already shows what each station measures. After picking one, a detail view
 shows its address, operator, distance and the current readings for every pollutant it
