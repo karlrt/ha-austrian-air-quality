@@ -435,6 +435,8 @@ a device with one sensor, **Ambient dose rate**, the hourly mean of the gamma do
   published by the ministry (BMLUK). The values are transmitted automatically and unchecked.
   This interface is undocumented too, and permission to use it is still being requested.
 - **Load:** one request every 30 minutes answers for all stations, however many are set up.
+- **Outdated values:** once a reading is more than 3 hours old, the sensor becomes unavailable
+  instead of passing the old value off as the current one.
 - **Coordinates are approximate.** The source only publishes pixel positions on its map image.
   The integration calculates latitude and longitude from them: about 1 km off the town centre
   in the median, up to 4 km at worst. The sensor carries `coordinates_approximate: true`.

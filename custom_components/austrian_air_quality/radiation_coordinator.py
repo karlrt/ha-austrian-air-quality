@@ -47,10 +47,17 @@ class RadiationCoordinator(DataUpdateCoordinator[dict[str, RadiationStation]]):
         self._fetched_at: datetime | None = None
 
     async def async_ensure_data(self) -> None:
-        """Have current data, fetching only if a sibling has not just done so."""
+        """Have current data, fetching only if a sibling has not just done so.
+
+        A failed refresh leaves the time of the last good one in place, so the
+        failure has to be looked at as well. Otherwise a station set up right
+        after it would be turned away until that time runs out, without the
+        source ever being asked again.
+        """
         async with self._lock:
             if (
-                self._fetched_at is None
+                not self.last_update_success
+                or self._fetched_at is None
                 or dt_util.utcnow() - self._fetched_at >= DEFAULT_SCAN_INTERVAL
             ):
                 await self.async_refresh()

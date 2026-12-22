@@ -12,7 +12,7 @@ import importlib
 import sys
 import types
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 _PACKAGE = "austrian_air_quality_under_test"
@@ -111,6 +111,30 @@ class TestParse(unittest.TestCase):
             with self.subTest(payload=payload):
                 with self.assertRaises(api.AustrianAirQualityApiError):
                     radiation.parse_stations(payload)
+
+
+class TestAge(unittest.TestCase):
+    """A reading only counts as current while the source keeps up."""
+
+    def test_the_limit(self) -> None:
+        station = _parse_one()
+        for age, current in (
+            (timedelta(minutes=-5), True),
+            (timedelta(hours=2), True),
+            (radiation.MAX_READING_AGE, True),
+            (radiation.MAX_READING_AGE + timedelta(seconds=1), False),
+            (timedelta(days=3), False),
+        ):
+            with self.subTest(age=age):
+                self.assertIs(station.is_current(station.measured_at + age), current)
+
+    def test_no_value_is_never_current(self) -> None:
+        station = _parse_one(messwert=None)
+        self.assertFalse(station.is_current(station.measured_at))
+
+    def test_an_unknown_time_does_not_hide_the_value(self) -> None:
+        station = radiation.parse_stations({"data": [_item()]})["AT1420"]
+        self.assertTrue(station.is_current(datetime(2026, 12, 22, tzinfo=UTC)))
 
 
 if __name__ == "__main__":

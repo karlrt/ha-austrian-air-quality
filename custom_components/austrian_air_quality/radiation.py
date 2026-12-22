@@ -23,7 +23,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import aiohttp
@@ -35,6 +35,10 @@ _LOGGER = logging.getLogger(__name__)
 
 RADIATION_URL = "https://mb.strahlenschutz.gv.at/api/current"
 REQUEST_TIMEOUT = 30
+
+# The source publishes a new mean every hour. Beyond this age it has stopped
+# doing so, and its last value must not pass for the current one any longer.
+MAX_READING_AGE = timedelta(hours=3)
 
 # Pixel position to WGS84, as the coefficients of 1, u, v, u*u, u*v, v*v with
 # u = (x - 350) / 300 and v = (y - 190) / 300. Fitted by least squares on
@@ -57,6 +61,16 @@ class RadiationStation:
     measured_at: datetime | None
     latitude: float | None
     longitude: float | None
+
+    def is_current(self, now: datetime) -> bool:
+        """Whether there is a value, and one recent enough to be shown.
+
+        Without a timestamp the age is unknown rather than too high, so the
+        value stays.
+        """
+        if self.value is None:
+            return False
+        return self.measured_at is None or now - self.measured_at <= MAX_READING_AGE
 
 
 def _number(raw: object) -> float | None:

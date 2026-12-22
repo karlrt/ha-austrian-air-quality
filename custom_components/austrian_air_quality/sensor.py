@@ -21,6 +21,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from . import eaqi, selection
 from .api import AustrianAirQualityMeasurement
@@ -480,9 +481,17 @@ class RadiationSensor(CoordinatorEntity[RadiationCoordinator], SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Whether the station currently delivers a value."""
+        """Whether the station currently delivers a value.
+
+        Looked at again on every poll, so a source that keeps answering with
+        the same old reading makes the sensor unavailable as well.
+        """
         station = self._station
-        return super().available and station is not None and station.value is not None
+        return (
+            super().available
+            and station is not None
+            and station.is_current(dt_util.utcnow())
+        )
 
     @property
     def native_value(self) -> float | None:

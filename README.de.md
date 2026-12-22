@@ -449,6 +449,8 @@ wird zu einem Gerät mit einem Sensor, **Ortsdosisleistung**, dem Stundenmittel 
   des Ministeriums (BMLUK). Die Werte werden automatisch und ungeprüft übertragen. Auch diese
   Schnittstelle ist undokumentiert, die Freigabe zur Nutzung wird erst angefragt.
 - **Last:** Eine Abfrage alle 30 Minuten liefert alle Stationen, egal wie viele eingerichtet sind.
+- **Veraltete Werte:** Ist der Messwert älter als 3 Stunden, wird der Sensor „nicht verfügbar“,
+  statt den alten Wert weiter als aktuellen anzuzeigen.
 - **Koordinaten sind Näherungswerte.** Die Quelle veröffentlicht nur Pixelpositionen auf ihrem
   Kartenbild. Die Integration rechnet daraus Breite und Länge: im Median rund 1 km neben dem
   Ortszentrum, im ungünstigsten Fall 4 km. Der Sensor trägt `coordinates_approximate: true`.

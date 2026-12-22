@@ -225,6 +225,7 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
             )
 
         distances = self._distances_from_home(self._radiation.values())
+        now = dt_util.utcnow()
         options = [
             SelectOptionDict(
                 value=station.station_id,
@@ -237,7 +238,7 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
                         if station.station_id in distances
                         else None,
                         f"{station.value:g} nSv/h"
-                        if station.value is not None
+                        if station.is_current(now)
                         else None,
                     )
                     if part
