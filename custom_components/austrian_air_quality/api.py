@@ -42,6 +42,9 @@ REQUEST_TIMEOUT = 30
 # out by this many seconds.
 REQUEST_DELAY = 0.3
 
+# How long to wait before asking again for what failed, in seconds.
+RETRY_DELAY = 3.0
+
 # How many queries the setup dialog keeps open at a time, because somebody is
 # waiting for it. The source works on about two at once: measured on 2026-12-22
 # with the whole of Austria, three or seven took just as long. The regular
@@ -82,10 +85,6 @@ class AustrianAirQualityApiError(Exception):
 
 class AustrianAirQualityConnectionError(AustrianAirQualityApiError):
     """Network error or unexpected response."""
-
-
-class AustrianAirQualityAuthError(AustrianAirQualityApiError):
-    """Authentication failed or access denied."""
 
 
 def parse_measurement_time(raw: str | None) -> datetime | None:
@@ -216,6 +215,19 @@ class AustrianAirQualityStation:
         ]
 
 
+@dataclass(slots=True)
+class AustrianAirQualityAnswer:
+    """What came back for a query plan.
+
+    A measurement that is missing from the stations can mean two things: the
+    source has none, or the request for it failed. ``failed`` tells the two
+    apart. It holds the measurement keys of the failed requests and the reason.
+    """
+
+    stations: dict[str, AustrianAirQualityStation] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)
+
+
 def _to_float(raw: object) -> float | None:
     """Convert a value (with comma or decimal point) to float."""
     if raw is None:
@@ -328,10 +340,12 @@ class AustrianAirQualityApi:
         Austria, where every additional averaging period means another large
         response.
         """
-        stations = await self._async_collect(
+        answer = await self._async_collect(
             bbox or AT_BBOX, queries=SEARCH_QUERIES, parallel=SEARCH_PARALLEL
         )
-        return sorted(stations.values(), key=lambda station: station.station_name)
+        return sorted(
+            answer.stations.values(), key=lambda station: station.station_name
+        )
 
     async def async_fetch_station_data(
         self,
@@ -361,20 +375,20 @@ class AustrianAirQualityApi:
         else:
             bbox = AT_BBOX
 
-        stations = await self._async_collect(
+        answer = await self._async_collect(
             bbox,
             station_ids=(station_id,),
             queries=ALL_QUERIES if queries is None else queries,
             parallel=SEARCH_PARALLEL,
         )
-        return stations.get(station_id)
+        return answer.stations.get(station_id)
 
     async def async_fetch_group(
         self,
         bbox: tuple[float, float, float, float],
         station_ids: Collection[str],
         queries: Sequence[tuple[str, str]],
-    ) -> dict[str, AustrianAirQualityStation]:
+    ) -> AustrianAirQualityAnswer:
         """Fetch several stations that share one bounding box.
 
         The interface is queried by rectangle, not by station, so the answer for
@@ -383,9 +397,9 @@ class AustrianAirQualityApi:
         asking for a single one costs, and the number of requests per cycle
         stops following the number of stations.
 
-        Returns only the requested stations, keyed by id. A station the source
-        does not report at the moment is simply absent, exactly as a single
-        fetch would return ``None`` for it.
+        The answer holds only the requested stations, keyed by id. A station the
+        source does not report at the moment is simply absent, exactly as a
+        single fetch would return ``None`` for it.
         """
         return await self._async_collect(bbox, station_ids=station_ids, queries=queries)
 
@@ -395,42 +409,61 @@ class AustrianAirQualityApi:
         station_ids: Collection[str] | None = None,
         queries: Sequence[tuple[str, str]] = ALL_QUERIES,
         parallel: int = 1,
-    ) -> dict[str, AustrianAirQualityStation]:
+    ) -> AustrianAirQualityAnswer:
         """Query a plan for a bounding box and group the results by station.
 
-        Individual query failures are tolerated; only a complete failure of all
+        A query that fails is asked once more at the end of the round.
+        Individual failures are tolerated; only a complete failure of all
         requests is raised, so one flaky parameter does not take the whole
         station down.
         """
         stations: dict[str, AustrianAirQualityStation] = {}
         plan = _queries(queries)
         if not plan:
-            return {}
+            return AustrianAirQualityAnswer()
         answers: list[dict[str, AustrianAirQualityMeasurement] | None]
         answers = [None] * len(plan)
-        waiting = iter(enumerate(plan))
+        failed: dict[str, str] = {}
+        waiting = iter(range(len(plan)))
+
+        async def _ask(index: int) -> None:
+            """Send one query and note its answer or its failure."""
+            key, component, api_meantype = plan[index]
+            try:
+                answers[index] = await self._async_fetch_pollutant(
+                    bbox, component, api_meantype
+                )
+            except AustrianAirQualityApiError as err:
+                # Whoever called decides whether this is worth a log entry: a
+                # source that is down would write one per query and cycle.
+                _LOGGER.debug("Error retrieving %s: %s", key, err)
+                failed[key] = str(err)
+            else:
+                failed.pop(key, None)
 
         async def _work_through() -> None:
             """Take queries off the plan, with a pause between two of them."""
             first = True
-            for index, (_, component, api_meantype) in waiting:
+            for index in waiting:
                 if not first:
                     await asyncio.sleep(REQUEST_DELAY)
                 first = False
-                try:
-                    answers[index] = await self._async_fetch_pollutant(
-                        bbox, component, api_meantype
-                    )
-                except AustrianAirQualityApiError as err:
-                    _LOGGER.warning(
-                        "Error retrieving %s/%s: %s", component, api_meantype, err
-                    )
+                await _ask(index)
 
         await asyncio.gather(*(_work_through() for _ in range(parallel)))
-        if all(answer is None for answer in answers):
-            raise AustrianAirQualityConnectionError(
-                "None of the air quality requests succeeded"
-            )
+
+        delay = RETRY_DELAY
+        for index in [i for i, answer in enumerate(answers) if answer is None]:
+            await asyncio.sleep(delay)
+            delay = REQUEST_DELAY
+            await _ask(index)
+            if all(answer is None for answer in answers):
+                # Nothing has worked, this second attempt included. That is not
+                # a flaky request but a source that is down, and asking it for
+                # the rest once more would only add to its troubles.
+                raise AustrianAirQualityConnectionError(
+                    f"None of the air quality requests succeeded: {failed[plan[index][0]]}"
+                )
 
         # Put together in the order of the plan, whichever answer came first.
         for (key, _, _), measurements in zip(plan, answers):
@@ -451,7 +484,7 @@ class AustrianAirQualityApi:
                     stations[measurement.station_id] = station
                 station.measurements[key] = measurement
 
-        return stations
+        return AustrianAirQualityAnswer(stations=stations, failed=failed)
 
     async def _async_fetch_pollutant(
         self,
@@ -481,8 +514,6 @@ class AustrianAirQualityApi:
                 params=params,
                 timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
             ) as response:
-                if response.status == 401:
-                    raise AustrianAirQualityAuthError(f"HTTP {response.status}")
                 if response.status != 200:
                     raise AustrianAirQualityConnectionError(
                         f"HTTP {response.status} for {component}/{meantype}"
@@ -505,9 +536,14 @@ class AustrianAirQualityApi:
                 f"Response for {component}/{meantype} is not valid JSON"
             ) from err
 
-        stations = payload.get("stations")
+        # A rectangle without a reporting station is answered with an empty
+        # list. Anything else than a list means that the interface has changed,
+        # and taking that for "no stations" would hide it.
+        stations = payload.get("stations") if isinstance(payload, dict) else None
         if not isinstance(stations, list):
-            return {}
+            raise AustrianAirQualityConnectionError(
+                f"Response for {component}/{meantype} has an unknown format"
+            )
 
         result: dict[str, AustrianAirQualityMeasurement] = {}
         for entry in stations:

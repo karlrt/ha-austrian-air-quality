@@ -393,5 +393,72 @@ class TestSelectorLabels(unittest.TestCase):
                     self.assertEqual(set(steps[step]["data"]), fields)
 
 
+class TestUpdateInterval(unittest.TestCase):
+    """The interval is a choice among a few, and none is below the default."""
+
+    def test_the_offered_intervals_are_taken(self) -> None:
+        for minutes in const.UPDATE_INTERVALS:
+            with self.subTest(minutes=minutes):
+                self.assertEqual(
+                    selection.update_interval({const.OPT_UPDATE_INTERVAL: minutes}),
+                    minutes,
+                )
+
+    def test_everything_else_is_the_default(self) -> None:
+        self.assertEqual(selection.update_interval({}), 30)
+        for stored in (5, 45, "60", None, [60]):
+            with self.subTest(stored=stored):
+                self.assertEqual(
+                    selection.update_interval({const.OPT_UPDATE_INTERVAL: stored}), 30
+                )
+
+    def test_every_interval_is_a_multiple_of_the_publication_grid(self) -> None:
+        for minutes in const.UPDATE_INTERVALS:
+            self.assertEqual(minutes % 30, 0)
+
+    def test_every_interval_has_a_name_in_every_language(self) -> None:
+        expected = {str(minutes) for minutes in const.UPDATE_INTERVALS}
+        for name in ("strings.json", "translations/de.json", "translations/en.json"):
+            with self.subTest(file=name):
+                texts = json.loads((_SOURCE / name).read_text(encoding="utf-8"))
+                self.assertEqual(
+                    set(texts["selector"]["update_interval"]["options"]), expected
+                )
+
+
+class TestWhatIsMissing(unittest.TestCase):
+    """What the dialogs say about entities that have no value."""
+
+    def test_the_index_needs_no2_and_particulate_matter(self) -> None:
+        self.assertEqual(selection.index_gaps(["no2", "pm25"]), ())
+        self.assertEqual(
+            selection.index_gaps(["no2", "no", "so2"]), ("PM2.5/PM10",)
+        )
+        self.assertEqual(selection.index_gaps(["o3"]), ("NO₂", "PM2.5/PM10"))
+
+    def test_a_pollutant_is_named_once(self) -> None:
+        chosen = options(
+            measurements=["pm10", "o3", "o3_daily"],
+            indexes=["o3_index"],
+            station_index=False,
+        )
+        self.assertEqual(selection.without_value(chosen, ["pm10"]), ("O₃",))
+
+    def test_a_missing_daily_mean_is_told_apart(self) -> None:
+        chosen = options(
+            measurements=["pm10", "pm10_daily"], indexes=[], station_index=False
+        )
+        self.assertEqual(selection.without_value(chosen, ["pm10"]), ("PM10 (TMW)",))
+
+    def test_a_sub_index_counts_without_its_measurement(self) -> None:
+        chosen = options(measurements=[], indexes=["so2_index"], station_index=False)
+        self.assertEqual(selection.without_value(chosen, []), ("SO₂",))
+
+    def test_an_index_that_cannot_be_built_is_named(self) -> None:
+        chosen = options(measurements=["no2"], indexes=[], station_index=True)
+        self.assertEqual(selection.without_value(chosen, ["no2"]), ("EAQI",))
+        self.assertEqual(selection.without_value(chosen, ["no2", "pm10"]), ())
+
+
 if __name__ == "__main__":
     unittest.main()

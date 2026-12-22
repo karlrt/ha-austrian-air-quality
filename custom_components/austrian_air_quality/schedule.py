@@ -41,6 +41,20 @@ def poll_phase(identifier: str, period: int) -> int:
     return int.from_bytes(digest[:8], "big") % period
 
 
+def slot_at(now: float, phase: int, period: int) -> int:
+    """Number of the slot at ``now``, counted from the epoch.
+
+    A station that updates less often takes every n-th slot. Counting from the
+    epoch rather than from the last fetch puts all stations with the same
+    interval on the same slots, so they keep sharing their requests, and a
+    restart does not move them.
+
+    ``now`` is rounded to the nearest slot, because the timer may fire a moment
+    to either side of it.
+    """
+    return round((now - phase) / period)
+
+
 def seconds_until_next_slot(now: float, phase: int, period: int) -> float:
     """Seconds from ``now`` until this entry's next slot.
 

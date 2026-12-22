@@ -46,7 +46,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AustrianAirQualityConfig
     if station is not None:
         # The config flow just fetched this, so the entry can be set up right
         # away rather than making the user wait through a second round.
-        coordinator.async_set_updated_data(station)
+        coordinator.async_take_prefetched(station)
     elif not entry.options:
         # The migration below is the one thing that still has to know what the
         # station reports, so this setup waits for a fetch. It happens once per

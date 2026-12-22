@@ -42,6 +42,12 @@ AVERAGING_BASIS: Final = "HMW (approximation of hourly mean)"
 
 DEFAULT_SCAN_INTERVAL: Final = timedelta(minutes=30)
 
+# How often a station can be asked to update, in minutes. Nothing below the
+# default: the source publishes every half hour, and that is also the interval
+# its operator recommends. All of them are multiples of it, so the cycles of
+# different stations still fall together and share their requests.
+UPDATE_INTERVALS: Final[tuple[int, ...]] = (30, 60, 120, 240)
+
 # The config flow already downloads everything a station reports in order to
 # show it for review. That result is handed to the setup of the new entry under
 # this key, so adding a station does not fetch the same data a second time and
@@ -127,6 +133,11 @@ MEASUREMENT_KEYS: Final[tuple[str, ...]] = tuple(
     for meantype in MEANTYPES
 )
 
+# The daily means among them, which arrive once a day and age differently.
+DAILY_KEYS: Final[tuple[str, ...]] = tuple(
+    measurement_key(pollutant, MEANTYPE_DAILY) for pollutant in POLLUTANTS
+)
+
 
 # Entity keys of the EAQI sensors. The sub-index of a pollutant is that
 # pollutant's key plus this suffix, which cannot collide with an averaging
@@ -153,6 +164,10 @@ OPT_MEASUREMENTS: Final = "measurements"
 OPT_INDEXES: Final = "indexes"
 OPT_STATION_INDEX: Final = "station_index"
 OPT_LOCATION: Final = "location_entity"
+
+# How often the station is updated, in minutes. Entries from before this option
+# do not have it and stay at the default.
+OPT_UPDATE_INTERVAL: Final = "update_interval"
 
 # Config flow only, never stored: whether the second step with the daily means,
 # the sub-indices and the coordinates entity follows the measurement selection.

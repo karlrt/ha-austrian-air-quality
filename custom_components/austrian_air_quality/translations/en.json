@@ -30,7 +30,7 @@
       },
       "details": {
         "title": "Review measuring station",
-        "description": "**{station}**\n\nAddress: {address}\n\nOperator: {owner}\n\nDistance: {distance}\n\nThe station currently reports these measurements. Each one is added as two sensors, the current value and the previous day's daily mean:\n\n| Measurement | Current | Time |\n| --- | --- | --- |\n{measurements}",
+        "description": "**{station}**\n\nAddress: {address}\n\nOperator: {owner}\n\nDistance: {distance}\n\nThe station currently reports these measurements. The next step lets you choose which of them become sensors:\n\n| Measurement | Current | Time |\n| --- | --- | --- |\n{measurements}",
         "menu_options": {
           "confirm": "Continue to the measurement selection",
           "station": "Pick a different station",
@@ -39,7 +39,7 @@
       },
       "confirm": {
         "title": "Choose the measurements",
-        "description": "**{station}**\n\nPick the pollutants to add as sensors. These are the half-hourly means, the freshest figure the Environment Agency publishes. Preselected is what the station reports at the moment, but the choice is not limited to that: a pollutant the station is currently skipping can be ticked all the same and starts delivering as soon as it is back.\n\nEvery ticked value costs one request per update, every 30 minutes. All of this can be changed later under *Configure*.",
+        "description": "**{station}**\n\nPick the pollutants to add as sensors. These are the half-hourly means, the freshest figure the Environment Agency publishes. Preselected is what the station reports at the moment, but the choice is not limited to that: a pollutant the station is currently skipping can be ticked all the same and starts delivering as soon as it is back.\n\nEvery ticked value costs one request per update, by default every 30 minutes. The interval and everything else can be changed later under *Configure*.\n\nCurrently reported: {reported}\n\nMissing for the station index: {index_missing}",
         "data": {
           "measurements": "Pollutants (current value)",
           "station_index": "Station air quality index (EAQI)",
@@ -61,7 +61,7 @@
         "data_description": {
           "daily_means": "The completed previous day, not the day in progress. Preselected are the daily means of the pollutants from the previous step.",
           "indexes": "A sub-index needs the current value of its pollutant. That value is fetched for it even when the measurement itself is not selected.",
-          "location_entity": "An entity carrying the coordinates of the measuring site, for the map card on a dashboard. Without it the station cannot be shown on a map."
+          "location_entity": "An entity of its own for the coordinates of the measuring site, handy for the map card on a dashboard. All other sensors of the station carry the coordinates as attributes as well."
         }
       }
     },
@@ -198,16 +198,18 @@
     "step": {
       "init": {
         "title": "Change the selection",
-        "description": "**{station}**\n\nWhat this station provides as entities. Unticked entities are not deleted: they stay in the registry with their history and come back unchanged when they are ticked again.\n\nEvery ticked measurement costs one request per update, every 30 minutes.",
+        "description": "**{station}**\n\nWhat this station provides as entities. Unticked entities are not deleted: they stay in the registry with their history and come back unchanged when they are ticked again.\n\nEvery ticked measurement costs one request per update, a daily mean only until the new one is in.\n\nSelected, but currently without a value: {missing}",
         "data": {
           "measurements": "Measurements",
           "indexes": "EAQI sub-indices",
           "station_index": "Station index (air quality index and level)",
-          "location_entity": "Coordinates (diagnostic)"
+          "location_entity": "Coordinates (diagnostic)",
+          "update_interval": "Update interval"
         },
         "data_description": {
           "measurements": "The full catalogue, not only what the station reports today.",
-          "station_index": "Needs NO₂ and particulate matter. Without O₃ the milder EEA rule for traffic stations applies, and the index cannot account for ozone."
+          "station_index": "Needs NO₂ and particulate matter. Without O₃ the milder EEA rule for traffic stations applies, and the index cannot account for ozone.",
+          "update_interval": "The source publishes a new value every 30 minutes, so asking more often would not bring anything. Between two updates the sensors show the value fetched last."
         }
       }
     }
@@ -238,6 +240,14 @@
         "o3_index": "Ozone sub-index",
         "no2_index": "Nitrogen dioxide sub-index",
         "so2_index": "Sulphur dioxide sub-index"
+      }
+    },
+    "update_interval": {
+      "options": {
+        "30": "30 minutes (recommended)",
+        "60": "1 hour",
+        "120": "2 hours",
+        "240": "4 hours"
       }
     }
   }

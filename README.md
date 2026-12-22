@@ -14,14 +14,14 @@ Home Assistant integration for air quality measurements in Austria (data source:
 ## Status
 
 **Working.** Stations are found and set up through the config flow, and their sensors are
-updated every 30 minutes.
+updated every 30 minutes, or less often if you prefer.
 
 Data comes from the JSON interface of the public air quality map at
 `luft.umweltbundesamt.at`. That interface is **undocumented** and can change or disappear
 without notice – the integration reads it the same way the map application does. Two
 averaging periods are read, the half-hourly mean (HMW) and the daily mean (TMW). Every
-pollutant and period is requested separately, with a short delay in between, and a single
-failing request does not take the whole station down. Only the setup dialog sends two requests
+pollutant and period is requested separately, with a short delay in between. What fails is
+asked for once more, see [When no new values arrive](#when-no-new-values-arrive). Only the setup dialog sends two requests
 at a time, because someone is waiting for it.
 
 **Requests go by rectangle, not by station.** The interface answers for a geographic
@@ -29,8 +29,8 @@ rectangle with every station inside it, so the integration fetches all configure
 in one shared cycle: at most 14 requests per update, whether one station is set up or ten.
 Only stations far apart – Bregenz and Vienna – get a rectangle each, so that the answer
 does not carry half the country every time. How many requests it really is also depends on
-[what you chose to track](#choosing-what-to-track): only what at least one station actually
-needs is requested.
+[what you chose to track](#choosing-what-to-track): each rectangle is only asked for what at
+least one station in it actually needs.
 
 The Umweltbundesamt's Coordination Office Environmental Information confirmed on request
 (August 2026) that this endpoint may be used with attribution of the data source, and
@@ -388,15 +388,22 @@ time under *Configure*.
 Everything can be changed afterwards through *Configure* on the entry, where the full extent
 sits in a single form. The entry is reloaded automatically afterwards.
 
-**What the selection costs.** Every ticked measurement is one request per update cycle, so
-every 30 minutes – but **once for the whole installation**, not per station. What counts is
-what all stations together need: if one station is set to the full extent, that is 14
-requests, however many other stations sit next to it. Measured on the test installation with
-five stations (four in Graz, one in St. Pölten): 28 requests per cycle – two rectangles of 14
-– against 70 before the bundling.
+**What the selection costs.** Every ticked current value is one request per update cycle – but
+**once for all stations of an area**, not per station. What counts is what the stations of a
+rectangle need together: if one of them is set to all seven pollutants, that is seven requests,
+however many other stations sit next to it.
 
-**When it fetches.** The source publishes on a fixed half-hourly grid, and the installation
-fetches once per published value, at a fixed position inside the half-hourly window. That
+**Daily means cost next to nothing.** They change once a day, so they are only asked for until
+the new one is in: from midnight CET with every update, after three hours only once every three
+hours. Normally that is one or two requests a day.
+
+**The update interval** can be chosen per station under *Configure*: 30 minutes (default), 1, 2
+or 4 hours. It cannot be shorter, because the source only publishes every half hour. Stations
+with the same interval are fetched together. Between two updates the sensors show the value
+fetched last; `measured_at` tells how old it is.
+
+**When it fetches.** The source publishes on a fixed half-hourly grid, and at the default
+interval the installation fetches once per published value, at a fixed position inside the half-hourly window. That
 position is derived from the installation id: it stays the same across restarts and differs
 between installations. So the fetches do not slowly drift past the grid (skipping the
 occasional half-hourly value on the way), and the installations do not all arrive on the same
@@ -427,6 +434,34 @@ Existing entries are given a selection automatically when they update: everythin
 already have, plus everything their station reports on the first fetch afterwards. Nothing is
 lost, and a sensor that went missing through such a gap comes back.
 
+**The dialogs tell what stays without a value.** The full catalogue includes pollutants a
+station does not measure at all. *Configure* therefore shows what is selected but currently has
+no value, and the setup shows what the station reports at the moment and what it lacks for the
+station index. `TMW` stands for the daily mean there.
+
+### When no new values arrive
+
+A reading counts until it is too old – whatever the reason that nothing new arrives. What
+decides is the time of the measurement, not the time of the request.
+
+- **A request fails.** It is repeated once at the end of the round. If that fails as well, the
+  last value stays.
+- **The source cannot be reached.** The last values stay here too, as long as they are recent
+  enough.
+- **The source repeats an old value.** When a station drops out, the interface keeps returning
+  its last reading, for 24 hours in December 2026. It ages all the same.
+- **A current value is older than 3 hours.** The sensor becomes *unavailable*, which leaves a
+  gap in the history and the long-term statistics instead of a flat line. Some provinces deliver
+  in batches and are up to two hours behind even in normal operation, which is why the limit is
+  not any tighter.
+- **A daily mean** counts until 3 hours after the next one is due.
+- **The station index** only uses values that still count. If they satisfy neither of the two
+  rules it is `unknown`; if the station reports nothing current at all it is *unavailable*.
+
+This is checked with every update. With a longer interval you do not wait it out after a failed
+update: the station is then asked every 30 minutes again until values arrive. The beginning and
+the end of an outage are logged once each.
+
 ## Station on a map
 
 Each station also gets a **Coordinates** diagnostic entity – when it is enabled in the
@@ -444,7 +479,7 @@ attributes:
 | `owner` | Operator of the station |
 | `station_id` | Station identifier |
 | `altitude` | Altitude of the station in metres |
-| `measured_at` | Time of the reading (ISO 8601, pollutant sensors only) |
+| `measured_at` | Time of the reading (ISO 8601); on the index sensors, the oldest reading that went into it |
 | `value_class` | Threshold class of the reading – the colour scale of the official map – only present when the source assigns one |
 
 Because `latitude` and `longitude` are present, a station can be placed on a map card
@@ -530,7 +565,7 @@ add them in *Configure*.
 - Domain: `austrian_air_quality` (immutable after the first release)
 - Display name: `Luftqualität Österreich`
 - Repository: `ha-austrian-air-quality`
-- Every push is checked by hassfest and the HACS action (see `.github/workflows/validate.yml`)
+- Every push is checked by the unit tests, hassfest and the HACS action (see `.github/workflows/validate.yml`)
 - Before tagging a release, bump `version` in `manifest.json`; `.github/workflows/release.yml`
   fails the release if tag and manifest version disagree
 
@@ -540,6 +575,9 @@ Assistant, so its unit tests run against a bare Python interpreter with no extra
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+`freshness.py` decides how long a reading counts and when a daily mean is asked for. This module
+and its tests do without Home Assistant as well.
 
 `tests/test_api.py` covers the timestamp and value parsing of the map interface client.
 `api.py` does import `aiohttp`; where that package is missing, the test file stands in for

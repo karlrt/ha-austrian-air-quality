@@ -26,15 +26,20 @@ from typing import Any
 
 from . import eaqi
 from .const import (
+    DAILY_KEYS,
     KEY_STATION_INDEX,
     MEANTYPE_CURRENT,
+    MEANTYPE_DAILY,
     MEASUREMENT_KEYS,
     MEANTYPES,
     OPT_INDEXES,
     OPT_LOCATION,
     OPT_MEASUREMENTS,
     OPT_STATION_INDEX,
+    OPT_UPDATE_INTERVAL,
+    POLLUTANT_LABELS,
     POLLUTANTS,
+    UPDATE_INTERVALS,
     index_key,
     measurement_key,
 )
@@ -64,12 +69,6 @@ CURRENT_KEYS: tuple[str, ...] = tuple(
     key
     for key, (_, meantype) in _MEASUREMENT_PARTS.items()
     if meantype == MEANTYPE_CURRENT
-)
-
-DAILY_KEYS: tuple[str, ...] = tuple(
-    key
-    for key, (_, meantype) in _MEASUREMENT_PARTS.items()
-    if meantype != MEANTYPE_CURRENT
 )
 
 
@@ -112,6 +111,60 @@ def wants_station_index(options: Mapping[str, Any]) -> bool:
 def wants_location(options: Mapping[str, Any]) -> bool:
     """Whether the diagnostic coordinates entity is wanted."""
     return bool(options.get(OPT_LOCATION, True))
+
+
+def update_interval(options: Mapping[str, Any]) -> int:
+    """How often this entry wants to be updated, in minutes.
+
+    Anything but one of the offered intervals falls back to the default, so no
+    stored value can make an installation ask more often than that.
+    """
+    stored = options.get(OPT_UPDATE_INTERVAL)
+    return stored if stored in UPDATE_INTERVALS else UPDATE_INTERVALS[0]
+
+
+def index_gaps(reported: Iterable[str]) -> tuple[str, ...]:
+    """What the station index lacks, as labels; empty if it can be built.
+
+    Ozone is not in it: without ozone there still is an index, on the milder
+    rule. Labels are chemical symbols, so they need no translation.
+    """
+    have = set(reported)
+    gaps = []
+    if eaqi.EAQI_NO2 not in have:
+        gaps.append(POLLUTANT_LABELS[eaqi.EAQI_NO2])
+    if not have.intersection(eaqi.PM_POLLUTANTS):
+        gaps.append("/".join(POLLUTANT_LABELS[key] for key in eaqi.PM_POLLUTANTS))
+    return tuple(gaps)
+
+
+def without_value(
+    options: Mapping[str, Any], reported: Iterable[str]
+) -> tuple[str, ...]:
+    """What is selected but has no value at the moment, as labels.
+
+    ``reported`` are the measurement keys that do have one. This is what tells
+    the user which entities are only there because the forms offer the full
+    catalogue. A pollutant without a current value is named once, whether its
+    daily mean and its sub-index are selected on top of it or not.
+    """
+    have = set(reported)
+    wanted = set(wanted_measurements(options))
+    wanted.update(
+        measurement_key(_INDEX_POLLUTANTS[key], MEANTYPE_CURRENT)
+        for key in wanted_indexes(options)
+    )
+    labels: list[str] = []
+    for pollutant in POLLUTANTS:
+        current = measurement_key(pollutant, MEANTYPE_CURRENT)
+        daily = measurement_key(pollutant, MEANTYPE_DAILY)
+        if current in wanted - have:
+            labels.append(POLLUTANT_LABELS[pollutant])
+        elif daily in wanted - have:
+            labels.append(f"{POLLUTANT_LABELS[pollutant]} (TMW)")
+    if wants_station_index(options) and index_gaps(have):
+        labels.append("EAQI")
+    return tuple(labels)
 
 
 def required_queries(options: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:

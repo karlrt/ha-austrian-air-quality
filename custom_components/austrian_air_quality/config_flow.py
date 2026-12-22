@@ -60,7 +60,9 @@ from .const import (
     OPT_LOCATION,
     OPT_MEASUREMENTS,
     OPT_STATION_INDEX,
+    OPT_UPDATE_INTERVAL,
     POLLUTANT_LABELS,
+    UPDATE_INTERVALS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -123,6 +125,34 @@ def _index_selector() -> SelectSelector:
             mode=SelectSelectorMode.LIST,
             translation_key="indexes",
         )
+    )
+
+
+def _interval_selector() -> SelectSelector:
+    """Dropdown over the update intervals on offer."""
+    return SelectSelector(
+        SelectSelectorConfig(
+            options=[str(minutes) for minutes in UPDATE_INTERVALS],
+            mode=SelectSelectorMode.DROPDOWN,
+            translation_key="update_interval",
+        )
+    )
+
+
+def _listed(labels: Iterable[str]) -> str:
+    """Labels for a description line, or a dash when there are none."""
+    return ", ".join(labels) or "–"
+
+
+def _without_value(entry: ConfigEntry) -> str:
+    """What this entry has selected without currently getting a value for it."""
+    coordinator = getattr(entry, "runtime_data", None)
+    if coordinator is None or coordinator.data is None:
+        # Not loaded, still starting, or nothing current at all. Listing the
+        # whole selection would blame the choice for it.
+        return "?"
+    return _listed(
+        selection.without_value(entry.options, coordinator.data.measurements)
     )
 
 
@@ -431,7 +461,11 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="confirm",
             data_schema=schema,
-            description_placeholders={"station": station.station_name},
+            description_placeholders={
+                "station": station.station_name,
+                "reported": _format_pollutants(station) or "–",
+                "index_missing": _listed(selection.index_gaps(station.pollutants)),
+            },
         )
 
     async def async_step_extras(
@@ -687,6 +721,7 @@ class AustrianAirQualityOptionsFlow(OptionsFlow):
                     OPT_INDEXES: list(user_input[OPT_INDEXES]),
                     OPT_STATION_INDEX: user_input[OPT_STATION_INDEX],
                     OPT_LOCATION: user_input[OPT_LOCATION],
+                    OPT_UPDATE_INTERVAL: int(user_input[OPT_UPDATE_INTERVAL]),
                 }
             )
 
@@ -698,10 +733,17 @@ class AustrianAirQualityOptionsFlow(OptionsFlow):
                     default=list(selection.wanted_measurements(options)),
                 ): _measurement_selector(MEASUREMENT_KEYS),
                 **_extras_schema(options),
+                vol.Required(
+                    OPT_UPDATE_INTERVAL,
+                    default=str(selection.update_interval(options)),
+                ): _interval_selector(),
             }
         )
         return self.async_show_form(
             step_id="init",
             data_schema=schema,
-            description_placeholders={"station": self.config_entry.title},
+            description_placeholders={
+                "station": self.config_entry.title,
+                "missing": _without_value(self.config_entry),
+            },
         )

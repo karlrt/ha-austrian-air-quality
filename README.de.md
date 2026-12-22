@@ -14,14 +14,15 @@ Home-Assistant-Integration für Luftqualitätsmessdaten in Österreich (Datenque
 ## Status
 
 **Funktionsfähig.** Messstationen werden über den Config Flow gefunden und eingerichtet, ihre
-Sensoren werden alle 30 Minuten aktualisiert.
+Sensoren werden alle 30 Minuten aktualisiert, auf Wunsch auch seltener.
 
 Die Daten stammen aus der JSON-Schnittstelle der öffentlichen Luftgütekarte auf
 `luft.umweltbundesamt.at`. Diese Schnittstelle ist **nicht dokumentiert** und kann sich
 jederzeit ändern oder wegfallen – die Integration liest sie so, wie es die Kartenanwendung
 selbst tut. Gelesen werden zwei Mittelungszeiträume, der Halbstundenmittelwert (HMW) und der
 Tagesmittelwert (TMW). Jeder Schadstoff und Zeitraum wird einzeln und mit kurzer Pause
-dazwischen abgefragt, ein einzelner Fehlschlag legt die Station nicht lahm. Nur der
+dazwischen abgefragt. Was fehlschlägt, wird einmal wiederholt, siehe [Wenn keine neuen Werte
+kommen](#wenn-keine-neuen-werte-kommen). Nur der
 Einrichtungsdialog stellt zwei Abfragen gleichzeitig, weil dabei jemand wartet.
 
 **Abgefragt wird nicht pro Station, sondern pro Rechteck.** Die Schnittstelle liefert zu einem
@@ -30,8 +31,8 @@ Stationen in einem gemeinsamen Durchgang: höchstens 14 Abfragen pro Aktualisier
 eine Station eingerichtet ist oder zehn. Nur wer Stationen weit auseinander beobachtet –
 Bregenz und Wien – bekommt mehrere Rechtecke, damit die Antwort nicht jedes Mal das halbe Land
 enthält. Wie viele Abfragen es tatsächlich sind, entscheidet zusätzlich die
-[Auswahl der Entitäten](#auswahl-der-entitäten): abgefragt wird nur, was mindestens eine
-Station wirklich braucht.
+[Auswahl der Entitäten](#auswahl-der-entitäten): In jedem Rechteck wird nur abgefragt, was
+mindestens eine Station darin wirklich braucht.
 
 Die Koordinierungsstelle Umweltinformation des Umweltbundesamts hat auf Anfrage bestätigt
 (August 2026), dass dieser Endpunkt bei entsprechender Nennung der Datenquelle genutzt werden
@@ -401,15 +402,23 @@ Weitere lässt sich jederzeit unter *Konfigurieren* nachholen.
 Nachträglich ändern lässt sich alles über *Konfigurieren* am Eintrag; dort steht der volle
 Umfang in einem Formular. Der Eintrag wird danach automatisch neu geladen.
 
-**Was die Auswahl kostet.** Jeder angehakte Messwert ist eine Abfrage pro
-Aktualisierungszyklus, also alle 30 Minuten – aber **einmal für die ganze Installation**, nicht
-je Station. Gezählt wird, was alle Stationen zusammen brauchen: Wählt eine Station den vollen
-Umfang, sind es 14 Abfragen, ganz gleich wie viele Stationen daneben noch eingerichtet sind.
-Gemessen an der Testinstanz mit fünf Stationen (vier in Graz, eine in St. Pölten): 28 Abfragen
-pro Zyklus – zwei Rechtecke à 14 – gegenüber 70 vor der Bündelung.
+**Was die Auswahl kostet.** Jeder angehakte Aktualwert ist eine Abfrage pro
+Aktualisierungszyklus – aber **einmal für alle Stationen einer Gegend**, nicht je Station.
+Gezählt wird, was die Stationen eines Rechtecks zusammen brauchen: Wählt eine davon alle
+sieben Schadstoffe, sind es sieben Abfragen, ganz gleich wie viele Stationen daneben noch
+eingerichtet sind.
+
+**Tagesmittel kosten kaum etwas.** Sie ändern sich einmal am Tag und werden deshalb nur
+abgefragt, bis das neue da ist: ab Mitternacht MEZ bei jeder Aktualisierung, nach drei Stunden
+nur noch alle drei Stunden. Im Normalfall sind das ein bis zwei Abfragen am Tag.
+
+**Das Abfrageintervall** lässt sich unter *Konfigurieren* je Station wählen: 30 Minuten
+(Standard), 1, 2 oder 4 Stunden. Kürzer geht es nicht, weil die Quelle nur halbstündlich
+veröffentlicht. Stationen mit gleichem Intervall werden gemeinsam abgefragt. Zwischen zwei
+Abfragen zeigen die Sensoren den zuletzt geholten Wert; wie alt er ist, sagt `measured_at`.
 
 **Wann abgefragt wird.** Die Quelle veröffentlicht auf einem festen Halbstundenraster, und die
-Installation fragt einmal pro veröffentlichtem Wert ab – an einer festen Position innerhalb des
+Installation fragt im Standardintervall einmal pro veröffentlichtem Wert ab – an einer festen Position innerhalb des
 Halbstundenfensters. Die Position wird aus der ID der Installation abgeleitet: Sie bleibt über
 Neustarts hinweg gleich, unterscheidet sich aber zwischen Installationen. Damit wandert der
 Abruf nicht langsam am Raster vorbei (und überspringt gelegentlich einen Halbstundenwert), und
@@ -441,6 +450,35 @@ Bestehende Einträge bekommen beim Update automatisch eine Auswahl: alles, was s
 haben, plus alles, was ihre Station beim ersten Abruf danach meldet. Es geht also nichts
 verloren, und ein Sensor, der wegen einer solchen Messlücke fehlte, kommt zurück.
 
+**Was ohne Wert bleibt, steht im Dialog.** Der volle Katalog enthält auch Schadstoffe, die eine
+Station gar nicht misst. *Konfigurieren* zeigt deshalb, was ausgewählt ist, aber derzeit keinen
+Wert hat, und die Einrichtung, was die Station gerade meldet und was ihr für den Stationsindex
+fehlt. `TMW` steht dort für das Tagesmittel.
+
+### Wenn keine neuen Werte kommen
+
+Eine Messung gilt, bis sie zu alt ist – egal, warum nichts Neues kommt. Maßgeblich ist der
+Zeitpunkt der Messung, nicht der des Abrufs.
+
+- **Eine Abfrage schlägt fehl.** Sie wird am Ende des Durchgangs einmal wiederholt. Klappt es
+  wieder nicht, bleibt der letzte Wert stehen.
+- **Die Quelle ist nicht erreichbar.** Auch dann bleiben die letzten Werte stehen, solange sie
+  aktuell genug sind.
+- **Die Quelle wiederholt einen alten Wert.** Fällt eine Station aus, liefert die Schnittstelle
+  ihren letzten Messwert weiter, im Dezember 2026 waren es 24 Stunden. Er altert trotzdem.
+- **Ein Aktualwert ist älter als 3 Stunden.** Der Sensor wird *nicht verfügbar*, in Verlauf und
+  Langzeitstatistik entsteht eine Lücke statt einer waagrechten Linie. Einige Bundesländer
+  liefern gesammelt und liegen auch im Normalbetrieb bis zu zwei Stunden zurück, deshalb ist
+  die Grenze nicht enger.
+- **Ein Tagesmittel** gilt bis 3 Stunden nach dem Zeitpunkt, an dem das nächste fällig ist.
+- **Der Stationsindex** rechnet nur mit Werten, die noch gelten. Reichen sie für keine der
+  beiden Regeln, ist er `unknown`; meldet die Station gar nichts Aktuelles, ist er *nicht
+  verfügbar*.
+
+Geprüft wird das bei jeder Abfrage. Wer ein längeres Intervall gewählt hat, wartet nach einer
+fehlgeschlagenen Abfrage nicht den ganzen Zeitraum ab: Dann wird wieder alle 30 Minuten gefragt,
+bis Werte da sind. Beginn und Ende einer Störung stehen je einmal im Log.
+
 ## Station auf der Karte
 
 Jede Station bekommt zusätzlich eine Diagnose-Entität **Koordinaten** – sofern in der
@@ -457,7 +495,7 @@ Jeder Sensor – auch die Koordinaten-Entität – liefert die Stationsdaten als
 | `owner` | Betreiber der Messstelle |
 | `station_id` | Kennung der Messstelle |
 | `altitude` | Seehöhe der Messstelle in Metern |
-| `measured_at` | Zeitpunkt der Messung (ISO 8601, nur bei Schadstoffsensoren) |
+| `measured_at` | Zeitpunkt der Messung (ISO 8601); bei den Indexsensoren der älteste Wert, der eingeflossen ist |
 | `value_class` | Belastungsklasse des Werts – die Farbskala der offiziellen Karte – nur vorhanden, wenn die Quelle eine vergibt |
 
 Weil `latitude` und `longitude` vorhanden sind, kann die Messstelle direkt in einer
@@ -543,7 +581,7 @@ entweder löschen oder die Entitäten unter *Konfigurieren* nachziehen.
 - Domain: `austrian_air_quality` (unveränderlich nach dem ersten Release)
 - Anzeigename: `Luftqualität Österreich`
 - Repository: `ha-austrian-air-quality`
-- Jeder Push wird von hassfest und der HACS-Action geprüft (siehe `.github/workflows/validate.yml`)
+- Jeder Push wird von den Unit-Tests, hassfest und der HACS-Action geprüft (siehe `.github/workflows/validate.yml`)
 - Vor einem Release `version` in der `manifest.json` erhöhen; `.github/workflows/release.yml`
   lässt das Release fehlschlagen, wenn Tag und Manifest-Version auseinanderlaufen
 
@@ -553,6 +591,9 @@ Die Unit-Tests laufen deshalb mit einem nackten Python ohne Zusatzpakete:
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+`freshness.py` entscheidet, wie lange ein Messwert gilt und wann ein Tagesmittel abgefragt wird.
+Auch dieses Modul und seine Tests kommen ohne Home Assistant aus.
 
 `tests/test_api.py` deckt das Parsen von Zeitstempeln und Messwerten im Client der
 Kartenschnittstelle ab. `api.py` importiert `aiohttp`; fehlt das Paket, springt die

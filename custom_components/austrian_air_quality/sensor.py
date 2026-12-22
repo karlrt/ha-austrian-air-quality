@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -312,9 +313,10 @@ class AustrianAirQualitySensor(AustrianAirQualityEntity, SensorEntity):
 class AustrianAirQualityIndexBase(AustrianAirQualityEntity, SensorEntity):
     """Shared plumbing of the EAQI entities.
 
-    Unlike the pollutant sensors these stay available while the station is
-    reachable: "the index cannot be determined" is a result in its own right
-    and is reported as an unknown state, not as an unavailable entity.
+    Unlike the pollutant sensors these stay available as long as the station
+    reports any current value at all: "the index cannot be determined" is a
+    result in its own right and is reported as an unknown state, not as an
+    unavailable entity. A station that has gone silent gives no such result.
     """
 
     def __init__(
@@ -327,6 +329,32 @@ class AustrianAirQualityIndexBase(AustrianAirQualityEntity, SensorEntity):
         super().__init__(coordinator, entry)
         self.entity_description = description
         self._attr_unique_id = f"{coordinator.station_id}_{description.key}"
+
+    @property
+    def available(self) -> bool:
+        """Whether there is a current reading of the station to judge by.
+
+        Yesterday's daily means outlive the current values of a station that
+        has gone silent, but they say nothing about the index.
+        """
+        station = self.coordinator.data
+        return super().available and station is not None and bool(station.pollutants)
+
+    def _oldest_reading(self, pollutants: Iterable[str]) -> dict[str, str]:
+        """When the oldest of these readings was taken, as an attribute.
+
+        The readings of a station need not be from the same half hour, and the
+        index is only as recent as the oldest one in it.
+        """
+        station = self.coordinator.data
+        readings = station.measurements if station is not None else {}
+        times = [
+            reading.measured_at
+            for pollutant in pollutants
+            if (reading := readings.get(measurement_key(pollutant, MEANTYPE_CURRENT)))
+            and reading.measured_at is not None
+        ]
+        return {ATTR_MEASURED_AT: min(times).isoformat()} if times else {}
 
     @property
     def _index_values(self) -> dict[str, float | None]:
@@ -371,6 +399,11 @@ class AustrianAirQualityIndexSensor(AustrianAirQualityIndexBase):
         """Index level of this pollutant, or None while it has no value."""
         return eaqi.index_for(self._pollutant, self._index_values.get(self._pollutant))
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Station metadata, how the index was built, and on which reading."""
+        return super().extra_state_attributes | self._oldest_reading((self._pollutant,))
+
 
 class AustrianAirQualityStationIndexSensor(AustrianAirQualityIndexBase):
     """The EAQI of the station: the worst of its sub-indices."""
@@ -394,6 +427,7 @@ class AustrianAirQualityStationIndexSensor(AustrianAirQualityIndexBase):
         attributes[ATTR_POLLUTANTS_USED] = list(result.pollutants_used)
         attributes[ATTR_INDEX_BASIS] = result.basis
         attributes[ATTR_INDEX_COMPLETE] = result.complete
+        attributes.update(self._oldest_reading(result.pollutants_used))
         return attributes
 
 

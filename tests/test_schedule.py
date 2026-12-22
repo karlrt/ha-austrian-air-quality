@@ -80,5 +80,21 @@ class TestNextSlot(unittest.TestCase):
             now += 31.4
 
 
+class TestSlotAt(unittest.TestCase):
+    """The numbering that lets stations share the slots of a longer interval."""
+
+    def test_consecutive_slots_have_consecutive_numbers(self) -> None:
+        first = schedule.slot_at(1_000 * PERIOD + 742, 742, PERIOD)
+        self.assertEqual(first, 1_000)
+        self.assertEqual(schedule.slot_at(1_001 * PERIOD + 742, 742, PERIOD), 1_001)
+
+    def test_a_timer_that_is_slightly_off_does_not_change_the_slot(self) -> None:
+        for offset in (-2.0, -0.001, 0.0, 0.001, 30.0):
+            with self.subTest(offset=offset):
+                self.assertEqual(
+                    schedule.slot_at(1_000 * PERIOD + 742 + offset, 742, PERIOD), 1_000
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

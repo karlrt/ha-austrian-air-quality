@@ -21,7 +21,7 @@ import importlib
 import sys
 import types
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 _PACKAGE = "austrian_air_quality_under_test"
@@ -74,13 +74,6 @@ def _install_home_assistant_stub() -> None:
             return asyncio.ensure_future(target)
 
     core.HomeAssistant = HomeAssistant  # type: ignore[attr-defined]
-
-    exceptions = _module("homeassistant.exceptions")
-
-    class ConfigEntryAuthFailed(Exception):
-        """Home Assistant's reauth signal."""
-
-    exceptions.ConfigEntryAuthFailed = ConfigEntryAuthFailed  # type: ignore[attr-defined]
 
     _module("homeassistant.helpers", package=True)
     event = _module("homeassistant.helpers.event")
@@ -180,7 +173,6 @@ grouping = importlib.import_module(f"{_PACKAGE}.grouping")
 
 ConfigEntry = sys.modules["homeassistant.config_entries"].ConfigEntry
 HomeAssistant = sys.modules["homeassistant.core"].HomeAssistant
-ConfigEntryAuthFailed = sys.modules["homeassistant.exceptions"].ConfigEntryAuthFailed
 
 GRAZ_DON_BOSCO = (47.0675, 15.4133)
 GRAZ_SUED = (47.0347, 15.4444)
@@ -201,6 +193,14 @@ ONLY_NO2 = {
     const.OPT_LOCATION: False,
 }
 
+PM10_AND_NO2 = ONLY_PM10 | {const.OPT_MEASUREMENTS: ["pm10", "no2"]}
+PM10_WITH_DAILY = ONLY_PM10 | {const.OPT_MEASUREMENTS: ["pm10", "pm10_daily"]}
+
+
+def every(minutes: object) -> dict:
+    """The smallest selection, with an update interval."""
+    return ONLY_PM10 | {const.OPT_UPDATE_INTERVAL: minutes}
+
 
 class FakeApi:
     """Records every rectangle it is asked for."""
@@ -208,20 +208,40 @@ class FakeApi:
     def __init__(self, answers=None, failing: set[str] | None = None) -> None:
         self.calls: list[tuple[tuple[float, ...], tuple[str, ...], tuple]] = []
         self.answers = answers or {}
+        # Station ids whose rectangle fails, or measurement keys whose query does.
         self.failing = failing or set()
+        self.measured_at: datetime | None = None
 
     async def async_fetch_group(self, bbox, station_ids, queries):
         self.calls.append((bbox, tuple(station_ids), tuple(queries)))
         if self.failing & set(station_ids):
             raise api.AustrianAirQualityConnectionError("no answer")
-        return {
-            station_id: self.answers.get(station_id, _station(station_id))
-            for station_id in station_ids
-            if station_id in self.answers or not self.answers
+        failed = {
+            const.measurement_key(*query): "no answer"
+            for query in queries
+            if const.measurement_key(*query) in self.failing
         }
+        keys = [
+            key
+            for key in (const.measurement_key(*query) for query in queries)
+            if key not in failed
+        ]
+        return api.AustrianAirQualityAnswer(
+            stations={
+                station_id: self.answers.get(
+                    station_id, _station(station_id, keys, self.measured_at)
+                )
+                for station_id in station_ids
+                if station_id in self.answers or not self.answers
+            },
+            failed=failed,
+        )
 
 
-def _station(station_id: str) -> api.AustrianAirQualityStation:
+def _station(
+    station_id: str, keys=("pm10",), measured_at: datetime | None = None
+) -> api.AustrianAirQualityStation:
+    """A station with a reading for every key, taken just now by default."""
     return api.AustrianAirQualityStation(
         station_id=station_id,
         station_name=station_id,
@@ -229,7 +249,29 @@ def _station(station_id: str) -> api.AustrianAirQualityStation:
         owner=None,
         latitude=None,
         longitude=None,
+        measurements={
+            key: api.AustrianAirQualityMeasurement(
+                station_id=station_id,
+                station_name=station_id,
+                location=None,
+                owner=None,
+                value=1.0,
+                unit="",
+                measured_at=measured_at or datetime.now(timezone.utc),
+                measured_at_raw=None,
+                value_class=None,
+                latitude=None,
+                longitude=None,
+                altitude=None,
+            )
+            for key in keys
+        },
     )
+
+
+def ago(**kwargs) -> datetime:
+    """A moment in the past."""
+    return datetime.now(timezone.utc) - timedelta(**kwargs)
 
 
 def build(hass, hub, entry_id, station_id, position, options=ONLY_PM10):
@@ -256,6 +298,18 @@ class HubTestCase(unittest.IsolatedAsyncioTestCase):
     def hub(self, fake_api: FakeApi) -> coordinator_module.AustrianAirQualityHub:
         return coordinator_module.AustrianAirQualityHub(self.hass, fake_api, phase=0)
 
+    async def refresh(self, *coordinators) -> None:
+        """Refresh several entries at once, as a starting installation does."""
+        await asyncio.gather(*(one.async_refresh() for one in coordinators))
+
+    async def tick(self, hub, slot: int) -> None:
+        """Let the timer fire for a slot of the grid and wait for the cycle."""
+        hub._async_tick(
+            datetime.fromtimestamp(slot * coordinator_module.POLL_PERIOD, timezone.utc)
+        )
+        for _ in range(20):
+            await asyncio.sleep(0)
+
 
 class TestBundling(HubTestCase):
     """What the whole rebuild was for: requests stop following stations."""
@@ -264,10 +318,10 @@ class TestBundling(HubTestCase):
         fake = FakeApi()
         hub = self.hub(fake)
         first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
-        build(self.hass, hub, "b", "06:170", GRAZ_SUED)
-        build(self.hass, hub, "c", "06:018", GRAZ_SCHLOSSBERG)
+        second = build(self.hass, hub, "b", "06:170", GRAZ_SUED)
+        third = build(self.hass, hub, "c", "06:018", GRAZ_SCHLOSSBERG)
 
-        await first.async_refresh()
+        await self.refresh(first, second, third)
 
         self.assertEqual(len(fake.calls), 1)
         _bbox, station_ids, queries = fake.calls[0]
@@ -289,26 +343,53 @@ class TestBundling(HubTestCase):
                     )
                     for index in range(count)
                 ]
-                await built[0].async_refresh()
+                await self.refresh(*built)
                 self.assertEqual(len(fake.calls), 1)
 
     async def test_distant_stations_cost_one_request_each(self) -> None:
         fake = FakeApi()
         hub = self.hub(fake)
         first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
-        build(self.hass, hub, "b", "09:STEF", WIEN)
+        second = build(self.hass, hub, "b", "09:STEF", WIEN)
+
+        await self.refresh(first, second)
+
+        self.assertEqual(len(fake.calls), 2)
+
+    async def test_a_rectangle_is_only_asked_for_what_its_stations_need(self) -> None:
+        fake = FakeApi()
+        hub = self.hub(fake)
+        first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO, ONLY_PM10)
+        second = build(self.hass, hub, "b", "09:STEF", WIEN, ONLY_NO2)
+
+        await self.refresh(first, second)
+
+        self.assertEqual(
+            {station_ids: queries for _bbox, station_ids, queries in fake.calls},
+            {
+                ("06:164",): (("pm10", const.MEANTYPE_CURRENT),),
+                ("09:STEF",): (("no2", const.MEANTYPE_CURRENT),),
+            },
+        )
+
+    async def test_a_single_refresh_leaves_the_others_alone(self) -> None:
+        fake = FakeApi()
+        hub = self.hub(fake)
+        first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
+        second = build(self.hass, hub, "b", "06:170", GRAZ_SUED)
 
         await first.async_refresh()
 
-        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual([ids for _bbox, ids, _queries in fake.calls], [("06:164",)])
+        self.assertEqual(second.updates, 0)
 
     async def test_the_plan_is_the_union_of_the_selections(self) -> None:
         fake = FakeApi()
         hub = self.hub(fake)
         first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO, ONLY_PM10)
-        build(self.hass, hub, "b", "06:170", GRAZ_SUED, ONLY_NO2)
+        second = build(self.hass, hub, "b", "06:170", GRAZ_SUED, ONLY_NO2)
 
-        await first.async_refresh()
+        await self.refresh(first, second)
 
         _bbox, _ids, queries = fake.calls[0]
         self.assertEqual(
@@ -338,7 +419,7 @@ class TestDistribution(HubTestCase):
         first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
         second = build(self.hass, hub, "b", "06:170", GRAZ_SUED)
 
-        await first.async_refresh()
+        await self.tick(hub, 0)
 
         self.assertEqual(first.data.station_id, "06:164")
         self.assertEqual(second.data.station_id, "06:170")
@@ -360,7 +441,7 @@ class TestDistribution(HubTestCase):
         first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
         second = build(self.hass, hub, "b", "06:170", GRAZ_SUED)
 
-        await first.async_refresh()
+        await self.refresh(first, second)
 
         self.assertIsNone(second.data)
         self.assertTrue(second.last_update_success)
@@ -371,7 +452,7 @@ class TestDistribution(HubTestCase):
         near = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
         far = build(self.hass, hub, "b", "09:STEF", WIEN)
 
-        await near.async_refresh()
+        await self.refresh(near, far)
 
         self.assertIsNotNone(near.data)
         self.assertTrue(near.last_update_success)
@@ -386,16 +467,206 @@ class TestDistribution(HubTestCase):
 
         self.assertFalse(first.last_update_success)
 
-    async def test_an_auth_error_still_asks_for_reauth(self) -> None:
-        class AuthFailingApi(FakeApi):
-            async def async_fetch_group(self, bbox, station_ids, queries):
-                raise api.AustrianAirQualityAuthError("HTTP 401")
+    async def test_an_entry_that_comes_too_late_gets_a_cycle_of_its_own(self) -> None:
+        fake = FakeApi()
+        hub = self.hub(fake)
+        first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
+        late = []
 
-        hub = self.hub(AuthFailingApi())
+        original = fake.async_fetch_group
+
+        async def fetch(bbox, station_ids, queries):
+            if not late:
+                second = build(self.hass, hub, "b", "06:170", GRAZ_SUED)
+                late.extend((second, asyncio.ensure_future(second.async_refresh())))
+                await asyncio.sleep(0)
+            return await original(bbox, station_ids, queries)
+
+        fake.async_fetch_group = fetch
+        await first.async_refresh()
+        await late[1]
+
+        self.assertEqual(first.data.station_id, "06:164")
+        self.assertEqual(late[0].data.station_id, "06:170")
+        self.assertEqual(
+            [ids for _bbox, ids, _queries in fake.calls], [("06:164",), ("06:170",)]
+        )
+
+
+class TestMissingReadings(HubTestCase):
+    """The last known values stay until they are too old, and not longer."""
+
+    async def test_a_failed_query_keeps_the_last_value(self) -> None:
+        fake = FakeApi()
+        hub = self.hub(fake)
+        first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO, PM10_AND_NO2)
+        await self.tick(hub, 0)
+
+        fake.failing = {"no2"}
+        await self.tick(hub, 1)
+
+        self.assertEqual(sorted(first.data.measurements), ["no2", "pm10"])
+
+    async def test_a_source_that_is_down_does_not_take_the_values_with_it(self) -> None:
+        fake = FakeApi()
+        hub = self.hub(fake)
+        first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
+        await self.tick(hub, 0)
+
+        fake.failing = {"06:164"}
+        await self.tick(hub, 1)
+
+        self.assertTrue(first.last_update_success)
+        self.assertIn("pm10", first.data.measurements)
+
+    async def test_once_the_values_are_too_old_the_failure_shows(self) -> None:
+        fake = FakeApi()
+        hub = self.hub(fake)
+        first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
+        await self.tick(hub, 0)
+        first.data.measurements["pm10"].measured_at = ago(hours=4)
+
+        fake.failing = {"06:164"}
+        await self.tick(hub, 1)
+
+        self.assertFalse(first.last_update_success)
+
+    async def test_a_source_that_repeats_an_old_value_has_none(self) -> None:
+        """The outage of 2026-12-15: 24 hours of the same reading."""
+        fake = FakeApi()
+        fake.measured_at = ago(hours=4)
+        hub = self.hub(fake)
         first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
 
-        with self.assertRaises(ConfigEntryAuthFailed):
-            await first._async_update_data()
+        await self.tick(hub, 0)
+
+        self.assertIsNone(first.data)
+
+    async def test_values_from_the_setup_dialog_are_checked_as_well(self) -> None:
+        hub = self.hub(FakeApi())
+        first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
+
+        first.async_take_prefetched(_station("06:164", ["pm10"], ago(hours=4)))
+        self.assertIsNone(first.data)
+
+        first.async_take_prefetched(_station("06:164", ["pm10"]))
+        self.assertIsNotNone(first.data)
+
+    async def test_an_outage_is_logged_when_it_begins_and_when_it_ends(self) -> None:
+        fake = FakeApi(failing={"06:164"})
+        hub = self.hub(fake)
+        build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
+
+        with self.assertLogs(coordinator_module._LOGGER, "INFO") as logs:
+            await self.tick(hub, 0)
+            await self.tick(hub, 1)
+            fake.failing = set()
+            await self.tick(hub, 2)
+            await self.tick(hub, 3)
+
+        self.assertEqual(
+            [record.levelname for record in logs.records], ["WARNING", "INFO"]
+        )
+
+
+class TestDailyMeans(HubTestCase):
+    """They change once a day, so they are not worth 48 requests."""
+
+    async def test_a_daily_mean_that_is_in_is_not_asked_for_again(self) -> None:
+        fake = FakeApi()
+        hub = self.hub(fake)
+        first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO, PM10_WITH_DAILY)
+
+        await self.tick(hub, 0)
+        await self.tick(hub, 1)
+
+        self.assertEqual(
+            [queries for _bbox, _ids, queries in fake.calls],
+            [
+                (("pm10", const.MEANTYPE_CURRENT), ("pm10", const.MEANTYPE_DAILY)),
+                (("pm10", const.MEANTYPE_CURRENT),),
+            ],
+        )
+        self.assertEqual(sorted(first.data.measurements), ["pm10", "pm10_daily"])
+
+    async def test_a_daily_mean_alone_costs_nothing_once_it_is_in(self) -> None:
+        fake = FakeApi()
+        hub = self.hub(fake)
+        first = build(
+            self.hass,
+            hub,
+            "a",
+            "06:164",
+            GRAZ_DON_BOSCO,
+            ONLY_PM10 | {const.OPT_MEASUREMENTS: ["pm10_daily"]},
+        )
+
+        await self.tick(hub, 0)
+        await self.tick(hub, 1)
+
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(list(first.data.measurements), ["pm10_daily"])
+
+
+class TestUpdateInterval(HubTestCase):
+    """A longer interval sits out slots, but does not sit out a failure."""
+
+    async def test_an_entry_only_takes_part_in_its_own_slots(self) -> None:
+        fake = FakeApi()
+        hub = self.hub(fake)
+        build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO)
+        build(self.hass, hub, "b", "06:170", GRAZ_SUED, every(120))
+
+        for slot in range(8):
+            await self.tick(hub, slot)
+
+        served = [ids for _bbox, ids, _queries in fake.calls]
+        self.assertEqual(sum("06:164" in ids for ids in served), 8)
+        self.assertEqual(sum("06:170" in ids for ids in served), 2)
+        self.assertEqual(len(served), 8, "the two must share the slots they share")
+
+    async def test_an_interval_nobody_offers_is_the_default(self) -> None:
+        for stored in (1, 0, -30, "60", None):
+            with self.subTest(stored=stored):
+                hub = self.hub(FakeApi())
+                first = build(
+                    self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO, every(stored)
+                )
+                self.assertTrue(first.is_due(1))
+
+    async def test_a_failure_is_made_up_for_in_the_next_slot(self) -> None:
+        fake = FakeApi(failing={"06:164"})
+        hub = self.hub(fake)
+        first = build(self.hass, hub, "a", "06:164", GRAZ_DON_BOSCO, every(240))
+        await self.tick(hub, 0)
+        self.assertFalse(first.last_update_success)
+
+        fake.failing = set()
+        await self.tick(hub, 1)
+        self.assertIsNotNone(first.data)
+
+        await self.tick(hub, 2)
+        self.assertEqual(len(fake.calls), 2)
+
+    async def test_a_silent_station_is_asked_until_it_reports_again(self) -> None:
+        """Its daily mean is still good, which must not count as reporting."""
+        fake = FakeApi(answers={"06:164": _station("06:164", ["pm10_daily"])})
+        hub = self.hub(fake)
+        first = build(
+            self.hass,
+            hub,
+            "a",
+            "06:164",
+            GRAZ_DON_BOSCO,
+            PM10_WITH_DAILY | {const.OPT_UPDATE_INTERVAL: 240},
+        )
+
+        await self.tick(hub, 0)
+        self.assertTrue(first.is_due(1))
+
+        fake.answers = {}
+        await self.tick(hub, 1)
+        self.assertFalse(first.is_due(2))
 
 
 class TestLifecycle(HubTestCase):

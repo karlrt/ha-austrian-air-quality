@@ -241,22 +241,28 @@ class TestCollect(unittest.IsolatedAsyncioTestCase):
     PLAN = [("pm10", "current"), ("no2", "current"), ("o3", "current")]
 
     def setUp(self) -> None:
-        patcher = mock.patch.object(api, "REQUEST_DELAY", 0)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name in ("REQUEST_DELAY", "RETRY_DELAY"):
+            patcher = mock.patch.object(api, name, 0)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.client = api.AustrianAirQualityApi(session=None)
         self.open = self.most_open = 0
         self.failing: set[str] = set()
+        # Components that fail this many times before they answer.
+        self.flaky: dict[str, int] = {}
+        self.asked: list[str] = []
         self.client._async_fetch_pollutant = self._fetch
 
     async def _fetch(self, bbox, component, meantype):
+        self.asked.append(component)
         self.open += 1
         self.most_open = max(self.most_open, self.open)
         # The first query answers last, so the order has to be restored.
         for _ in range(10 if component.startswith("PM10") else 1):
             await asyncio.sleep(0)
         self.open -= 1
-        if component in self.failing:
+        self.flaky[component] = self.flaky.get(component, 0) - 1
+        if component in self.failing or self.flaky[component] >= 0:
             raise api.AustrianAirQualityConnectionError("no answer")
         return {
             "06:1": api.AustrianAirQualityMeasurement(
@@ -278,19 +284,80 @@ class TestCollect(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.most_open, 1)
 
     async def test_the_search_asks_two_at_a_time(self) -> None:
-        stations = await self._collect(2)
+        answer = await self._collect(2)
         self.assertEqual(self.most_open, 2)
-        self.assertEqual(list(stations["06:1"].measurements), ["pm10", "no2", "o3"])
+        self.assertEqual(
+            list(answer.stations["06:1"].measurements), ["pm10", "no2", "o3"]
+        )
 
     async def test_one_failure_only_costs_its_own_value(self) -> None:
         self.failing = {"NO2"}
-        stations = await self._collect(2)
-        self.assertEqual(list(stations["06:1"].measurements), ["pm10", "o3"])
+        answer = await self._collect(2)
+        self.assertEqual(list(answer.stations["06:1"].measurements), ["pm10", "o3"])
+        self.assertEqual(answer.failed, {"no2": "no answer"})
+
+    async def test_a_failed_query_is_asked_once_more(self) -> None:
+        self.flaky = {"NO2": 1}
+        answer = await self._collect(1)
+        self.assertEqual(self.asked, ["PM10_K", "NO2", "O3", "NO2"])
+        self.assertEqual(answer.failed, {})
+        self.assertEqual(
+            list(answer.stations["06:1"].measurements), ["pm10", "no2", "o3"]
+        )
 
     async def test_nothing_but_failures_is_an_error(self) -> None:
         self.failing = {"PM10_K", "NO2", "O3"}
         with self.assertRaises(api.AustrianAirQualityConnectionError):
             await self._collect(2)
+
+    async def test_a_source_that_is_down_is_not_asked_everything_twice(self) -> None:
+        self.failing = {"PM10_K", "NO2", "O3"}
+        with self.assertRaises(api.AustrianAirQualityConnectionError):
+            await self._collect(1)
+        self.assertEqual(self.asked, ["PM10_K", "NO2", "O3", "PM10_K"])
+
+
+class _Response:
+    """An answer of the source, as far as the client looks at it."""
+
+    def __init__(self, text: str, status: int = 200) -> None:
+        self.status = status
+        self._text = text
+
+    async def text(self) -> str:
+        return self._text
+
+    async def __aenter__(self) -> _Response:
+        return self
+
+    async def __aexit__(self, *_: object) -> bool:
+        return False
+
+
+class TestResponseFormat(unittest.IsolatedAsyncioTestCase):
+    """An interface that has changed must not look like a quiet station."""
+
+    async def _fetch(self, text: str, status: int = 200):
+        session = mock.Mock()
+        session.get = lambda *_, **__: _Response(text, status)
+        client = api.AustrianAirQualityApi(session)
+        with mock.patch.object(api.aiohttp, "ClientTimeout", mock.Mock()):
+            return await client._async_fetch_pollutant((0, 1, 0, 1), "NO2", "HMW")
+
+    async def test_no_station_in_the_rectangle_is_a_valid_answer(self) -> None:
+        self.assertEqual(await self._fetch('{"stations": []}'), {})
+
+    async def test_anything_else_is_an_error(self) -> None:
+        for text in ('{"items": []}', "[]", '{"stations": null}', "null", "<html>"):
+            with self.subTest(text=text):
+                with self.assertRaises(api.AustrianAirQualityConnectionError):
+                    await self._fetch(text)
+
+    async def test_an_http_error_is_an_error(self) -> None:
+        for status in (401, 403, 503):
+            with self.subTest(status=status):
+                with self.assertRaises(api.AustrianAirQualityConnectionError):
+                    await self._fetch("", status)
 
 
 if __name__ == "__main__":
