@@ -357,10 +357,13 @@ measurement station. Stations can be found in two ways:
 - **By station name** – enter part of a station name or address, e.g. `Graz` or
   `Stephansplatz`.
 
+Both find air quality stations and radiation stations, see
+[Radiation early warning system](#radiation-early-warning-system-test-phase).
+
 The result list already shows what each station measures. After picking one, a detail view
 shows its address, operator, distance and the current readings for every pollutant it
 reports, before the entry is created. Stations that are already configured are hidden. A
-search that returns more than 25 stations asks for a more specific term instead of listing
+search that returns more than 40 stations asks for a more specific term instead of listing
 them all.
 
 The user interface is available in English and German.
@@ -427,9 +430,10 @@ lost, and a sensor that went missing through such a gap comes back.
 
 ## Radiation early warning system (test phase)
 
-Besides air quality, stations of the Austrian radiation early warning system can be added:
-*Add Integration → Luftqualität Österreich → Radiation early warning system*. Each one becomes
-a device with one sensor, **Ambient dose rate**, the hourly mean of the gamma dose rate in nSv/h.
+Besides air quality, stations of the Austrian radiation early warning system can be added.
+They show up in the same map and name search as the air quality stations and are marked with ☢
+in the result list. Each one becomes a device with one sensor, **Ambient dose rate**, the
+hourly mean of the gamma dose rate in nSv/h.
 
 - **Source:** the public map at [mb.strahlenschutz.gv.at](https://mb.strahlenschutz.gv.at),
   published by the ministry (BMLUK). The values are transmitted automatically and unchecked.

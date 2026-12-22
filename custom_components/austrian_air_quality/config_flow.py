@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Iterable, Mapping
 from typing import Any
 
 import voluptuous as vol
@@ -67,9 +67,19 @@ from .radiation import RadiationStation, async_fetch_stations
 
 _LOGGER = logging.getLogger(__name__)
 
-# The picker and the overview table stay readable up to roughly this many
-# stations; beyond that the user is asked to narrow the search.
-MAX_RESULTS = 25
+# The picker stays readable up to roughly this many stations; beyond that the
+# user is asked to narrow the search.
+MAX_RESULTS = 40
+
+# The radiation network answers in well under a second. Should it hang, the
+# search for air quality stations must not have to sit out the full timeout.
+RADIATION_SEARCH_TIMEOUT = 10
+
+# Marks radiation stations in the shared picker. A symbol, because the labels
+# are put together here and therefore not translated.
+RADIATION_MARK = "☢"
+
+type AnyStation = AustrianAirQualityStation | RadiationStation
 
 
 def _format_pollutants(station: AustrianAirQualityStation) -> str:
@@ -85,6 +95,32 @@ def _cell(text: str) -> str:
 def _format_distance(distance: float | None) -> str:
     """Distance in kilometres, or a dash when no reference point is known."""
     return "–" if distance is None else f"{distance:.1f} km"
+
+
+def _format_approximate_distance(distance: float | None) -> str:
+    """Whole kilometres: a radiation station's position is good to about one."""
+    return "–" if distance is None else f"~{distance:.0f} km"
+
+
+def _format_dose_rate(station: RadiationStation) -> str:
+    """Current value of a radiation station, or a dash without a recent one."""
+    if not station.is_current(dt_util.utcnow()):
+        return "–"
+    return f"{station.value:g} nSv/h"
+
+
+def _name(station: AnyStation) -> str:
+    """Name of a station of either network."""
+    if isinstance(station, RadiationStation):
+        return station.name
+    return station.station_name
+
+
+def _unique_id(station: AnyStation) -> str:
+    """Id of a station's entry, which also keeps the two networks apart."""
+    if isinstance(station, RadiationStation):
+        return f"radiation_{station.station_id}"
+    return station.station_id
 
 
 def _format_time(measurement: AustrianAirQualityMeasurement) -> str:
@@ -169,100 +205,24 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         """Initialize flow state."""
-        self._candidates: list[AustrianAirQualityStation] = []
+        self._candidates: list[AnyStation] = []
         self._distances: dict[str, float] = {}
         self._all_stations: list[AustrianAirQualityStation] | None = None
         self._selected: AustrianAirQualityStation | None = None
         self._prefetch: asyncio.Task[AustrianAirQualityStation | None] | None = None
         self._prefetch_for: str | None = None
         self._options: dict[str, Any] = {}
-        self._radiation: dict[str, RadiationStation] = {}
+        self._radiation_stations: list[RadiationStation] | None = None
+        self._selected_radiation: RadiationStation | None = None
+        # Which network did not answer the last search, as an error key.
+        self._unreachable: str | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Let the user pick how to look for a station."""
         return self.async_show_menu(
-            step_id="user", menu_options=["location", "name", "radiation"]
-        )
-
-    async def async_step_radiation(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Pick a station of the radiation early warning system.
-
-        One list of all of them, nearest first: the whole network fits into
-        one answer, so a search step would only stand in the way.
-        """
-        if user_input is not None:
-            station = self._radiation[user_input[CONF_STATION_ID]]
-            await self.async_set_unique_id(f"radiation_{station.station_id}")
-            self._abort_if_unique_id_configured()
-            return self.async_create_entry(
-                title=station.name,
-                data={
-                    CONF_KIND: KIND_RADIATION,
-                    CONF_STATION_ID: station.station_id,
-                    CONF_STATION_NAME: station.name,
-                },
-            )
-
-        try:
-            stations = await async_fetch_stations(async_get_clientsession(self.hass))
-        except AustrianAirQualityApiError as err:
-            _LOGGER.warning("Radiation station list failed: %s", err)
-            return self.async_abort(reason="cannot_connect")
-
-        configured = self._async_current_ids()
-        self._radiation = {
-            station_id: station
-            for station_id, station in stations.items()
-            if f"radiation_{station_id}" not in configured
-        }
-        if not self._radiation:
-            return self.async_abort(
-                reason="all_configured" if stations else "no_stations"
-            )
-
-        distances = self._distances_from_home(self._radiation.values())
-        now = dt_util.utcnow()
-        options = [
-            SelectOptionDict(
-                value=station.station_id,
-                label=" · ".join(
-                    part
-                    for part in (
-                        station.name,
-                        # Whole kilometres: the position is good to about one.
-                        f"~{distances[station.station_id]:.0f} km"
-                        if station.station_id in distances
-                        else None,
-                        f"{station.value:g} nSv/h"
-                        if station.is_current(now)
-                        else None,
-                    )
-                    if part
-                ),
-            )
-            for station in sorted(
-                self._radiation.values(),
-                key=lambda station: (
-                    distances.get(station.station_id, float("inf")),
-                    station.name,
-                ),
-            )
-        ]
-        return self.async_show_form(
-            step_id="radiation",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_STATION_ID): SelectSelector(
-                        SelectSelectorConfig(
-                            options=options, mode=SelectSelectorMode.DROPDOWN
-                        )
-                    )
-                }
-            ),
+            step_id="user", menu_options=["location", "name"]
         )
 
     async def async_step_location(
@@ -278,41 +238,33 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
             radius_km = float(user_input[CONF_RADIUS])
 
             api = AustrianAirQualityApi(async_get_clientsession(self.hass))
-            try:
-                stations = await api.async_get_stations(
-                    bbox_around(latitude, longitude, radius_km)
+            stations = await self._async_both_networks(
+                api.async_get_stations(bbox_around(latitude, longitude, radius_km))
+            )
+            # The bounding box is a rectangle, so cut it back to the circle the
+            # user actually drew on the map. The radiation network always
+            # answers for the whole country, so it needs the same cut.
+            self._distances = {}
+            within: list[AnyStation] = []
+            for station in stations:
+                if station.latitude is None or station.longitude is None:
+                    continue
+                distance = distance_km(
+                    latitude, longitude, station.latitude, station.longitude
                 )
-            except AustrianAirQualityApiError as err:
-                _LOGGER.warning("Station search failed: %s", err)
-                errors["base"] = "cannot_connect"
-            else:
-                # The bounding box is a rectangle, so cut it back to the circle
-                # the user actually drew on the map.
-                self._distances = {}
-                within: list[AustrianAirQualityStation] = []
-                for station in stations:
-                    if station.latitude is None or station.longitude is None:
-                        continue
-                    distance = distance_km(
-                        latitude, longitude, station.latitude, station.longitude
-                    )
-                    if distance <= radius_km:
-                        self._distances[station.station_id] = distance
-                        within.append(station)
+                if distance <= radius_km:
+                    self._distances[_unique_id(station)] = distance
+                    within.append(station)
 
-                remaining = self._drop_configured(within)
-                if not within:
-                    errors["base"] = "no_stations"
-                elif not remaining:
-                    # Everything inside the circle is already set up, which is
-                    # a different situation than finding nothing at all.
-                    errors["base"] = "all_configured"
-                else:
-                    self._candidates = sorted(
-                        remaining,
-                        key=lambda station: self._distances[station.station_id],
-                    )
-                    return await self.async_step_station()
+            remaining = self._drop_configured(within)
+            if not remaining:
+                errors["base"] = self._nothing_to_offer(within)
+            else:
+                self._candidates = sorted(
+                    remaining,
+                    key=lambda station: self._distances[_unique_id(station)],
+                )
+                return await self.async_step_station()
 
         schema = vol.Schema(
             {
@@ -350,45 +302,42 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             query = str(user_input[CONF_QUERY]).strip().casefold()
-            try:
-                stations = await self._async_all_stations()
-            except AustrianAirQualityApiError as err:
-                _LOGGER.warning("Station search failed: %s", err)
-                errors["base"] = "cannot_connect"
-            else:
-                # The address is searched as well, so that a municipality or a
-                # district finds the station standing there. Those hits are
-                # ranked behind the ones carrying the term in their name,
-                # otherwise a "Klagenfurter Straße" in another town outranks
-                # the stations actually called Klagenfurt.
-                matches: list[AustrianAirQualityStation] = []
-                by_name: set[str] = set()
-                for station in stations:
-                    if query in station.station_name.casefold():
-                        by_name.add(station.station_id)
-                    elif query not in (station.location or "").casefold():
-                        continue
-                    matches.append(station)
+            stations = await self._async_both_networks(self._async_all_stations())
+            # The address is searched as well, so that a municipality or a
+            # district finds the station standing there. Those hits are ranked
+            # behind the ones carrying the term in their name, otherwise a
+            # "Klagenfurter Straße" in another town outranks the stations
+            # actually called Klagenfurt. Radiation stations publish no
+            # address, so for them the name is all there is.
+            matches: list[AnyStation] = []
+            by_name: set[str] = set()
+            for station in stations:
+                if query in _name(station).casefold():
+                    by_name.add(_unique_id(station))
+                elif (
+                    isinstance(station, RadiationStation)
+                    or query not in (station.location or "").casefold()
+                ):
+                    continue
+                matches.append(station)
 
-                # Within each of the two groups the nearest station to home
-                # comes first, so the closest "Graz ..." is the one offered.
-                self._distances = self._distances_from_home(matches)
-                remaining = self._drop_configured(matches)
-                if not matches:
-                    errors["base"] = "no_stations"
-                elif not remaining:
-                    errors["base"] = "all_configured"
-                elif len(remaining) > MAX_RESULTS:
-                    errors["base"] = "too_many_stations"
-                else:
-                    self._candidates = sorted(
-                        remaining,
-                        key=lambda station: (
-                            station.station_id not in by_name,
-                            self._distances.get(station.station_id, float("inf")),
-                        ),
-                    )
-                    return await self.async_step_station()
+            # Within each of the two groups the nearest station to home comes
+            # first, so the closest "Graz ..." is the one offered.
+            self._distances = self._distances_from_home(matches)
+            remaining = self._drop_configured(matches)
+            if not remaining:
+                errors["base"] = self._nothing_to_offer(matches)
+            elif len(remaining) > MAX_RESULTS:
+                errors["base"] = "too_many_stations"
+            else:
+                self._candidates = sorted(
+                    remaining,
+                    key=lambda station: (
+                        _unique_id(station) not in by_name,
+                        self._distances.get(_unique_id(station), float("inf")),
+                    ),
+                )
+                return await self.async_step_station()
 
         schema = vol.Schema(
             {vol.Required(CONF_QUERY): TextSelector(TextSelectorConfig())}
@@ -402,32 +351,26 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Pick one of the stations that were found."""
         if user_input is not None:
-            station_id = user_input[CONF_STATION_ID]
-            self._selected = next(
+            picked = next(
                 station
                 for station in self._candidates
-                if station.station_id == station_id
+                if _unique_id(station) == user_input[CONF_STATION_ID]
             )
-            self._start_prefetch(self._selected)
+            if isinstance(picked, RadiationStation):
+                self._cancel_prefetch()
+                self._selected = None
+                self._selected_radiation = picked
+                return await self.async_step_radiation()
+            self._selected_radiation = None
+            self._selected = picked
+            self._start_prefetch(picked)
             return await self.async_step_details()
 
-        shown = self._candidates[:MAX_RESULTS]
         options = [
             SelectOptionDict(
-                value=station.station_id,
-                label=" · ".join(
-                    part
-                    for part in (
-                        station.station_name,
-                        _format_distance(self._distances.get(station.station_id))
-                        if self._distances
-                        else None,
-                        _format_pollutants(station),
-                    )
-                    if part
-                ),
+                value=_unique_id(station), label=self._picker_label(station)
             )
-            for station in shown
+            for station in self._candidates[:MAX_RESULTS]
         ]
 
         schema = vol.Schema(
@@ -439,7 +382,55 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             }
         )
-        return self.async_show_form(step_id="station", data_schema=schema)
+        # With one network missing the list is still worth offering, but not
+        # without saying so. The error does not keep the form from being sent.
+        errors = {"base": self._unreachable} if self._unreachable else {}
+        return self.async_show_form(
+            step_id="station", data_schema=schema, errors=errors
+        )
+
+    async def async_step_radiation(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the selected radiation station before adding it."""
+        station = self._selected_radiation
+        if station is None:
+            return await self.async_step_user()
+
+        measured_at = station.measured_at
+        return self.async_show_menu(
+            step_id="radiation",
+            menu_options=["radiation_confirm", "station", "user"],
+            description_placeholders={
+                "station": station.name,
+                "distance": _format_approximate_distance(
+                    self._distances.get(_unique_id(station))
+                ),
+                "value": _format_dose_rate(station),
+                "time": dt_util.as_local(measured_at).strftime("%d.%m.%Y %H:%M")
+                if measured_at is not None
+                else "–",
+            },
+        )
+
+    async def async_step_radiation_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Add the radiation station. It has one value, so nothing to choose."""
+        station = self._selected_radiation
+        if station is None:
+            return await self.async_step_user()
+
+        await self.async_set_unique_id(_unique_id(station))
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(
+            title=station.name,
+            data={
+                CONF_KIND: KIND_RADIATION,
+                CONF_STATION_ID: station.station_id,
+                CONF_STATION_NAME: station.name,
+            },
+        )
 
     async def async_step_details(
         self, user_input: dict[str, Any] | None = None
@@ -693,30 +684,81 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
         """
         self._cancel_prefetch()
 
-    def _distances_from_home(
-        self, stations: Iterable[AustrianAirQualityStation | RadiationStation]
-    ) -> dict[str, float]:
+    def _picker_label(self, station: AnyStation) -> str:
+        """One line of the picker: name, distance and what is measured."""
+        distance = self._distances.get(_unique_id(station))
+        if isinstance(station, RadiationStation):
+            formatted = _format_approximate_distance(distance)
+            measures = f"{RADIATION_MARK} {_format_dose_rate(station)}"
+        else:
+            formatted = _format_distance(distance)
+            measures = _format_pollutants(station)
+        parts = (_name(station), formatted if self._distances else None, measures)
+        return " · ".join(part for part in parts if part)
+
+    def _distances_from_home(self, stations: Iterable[AnyStation]) -> dict[str, float]:
         """Distance of each station to the Home Assistant home coordinates."""
         home_lat = self.hass.config.latitude
         home_lon = self.hass.config.longitude
         if home_lat is None or home_lon is None:
             return {}
         return {
-            station.station_id: distance_km(
+            _unique_id(station): distance_km(
                 home_lat, home_lon, station.latitude, station.longitude
             )
             for station in stations
             if station.latitude is not None and station.longitude is not None
         }
 
-    def _drop_configured(
-        self, stations: list[AustrianAirQualityStation]
-    ) -> list[AustrianAirQualityStation]:
+    def _drop_configured(self, stations: list[AnyStation]) -> list[AnyStation]:
         """Hide stations that already have a config entry."""
         configured = self._async_current_ids()
         return [
-            station for station in stations if station.station_id not in configured
+            station for station in stations if _unique_id(station) not in configured
         ]
+
+    def _nothing_to_offer(self, found: list[AnyStation]) -> str:
+        """Why a search came back without a station to pick, as an error key.
+
+        Everything found being set up already is a different situation than
+        finding nothing at all, and with a network missing neither can be said.
+        """
+        if self._unreachable:
+            return "cannot_connect"
+        return "all_configured" if found else "no_stations"
+
+    async def _async_both_networks(
+        self, air_quality: Awaitable[list[AustrianAirQualityStation]]
+    ) -> list[AnyStation]:
+        """Stations of both networks, asked at the same time.
+
+        They are run by different operators, so one being down is no reason to
+        withhold the other. Which one was missing is kept for the picker.
+        """
+        results = await asyncio.gather(
+            air_quality, self._async_radiation_stations(), return_exceptions=True
+        )
+        self._unreachable = None
+        stations: list[AnyStation] = []
+        for key, result in zip(("air_unavailable", "radiation_unavailable"), results):
+            if isinstance(result, (AustrianAirQualityApiError, TimeoutError)):
+                _LOGGER.warning("Station search failed (%s): %r", key, result)
+                self._unreachable = key
+            elif isinstance(result, BaseException):
+                raise result
+            else:
+                stations.extend(result)
+        return stations
+
+    async def _async_radiation_stations(self) -> list[RadiationStation]:
+        """The whole radiation network, fetched at most once per flow."""
+        if self._radiation_stations is None:
+            async with asyncio.timeout(RADIATION_SEARCH_TIMEOUT):
+                stations = await async_fetch_stations(
+                    async_get_clientsession(self.hass)
+                )
+            self._radiation_stations = list(stations.values())
+        return self._radiation_stations
 
     async def _async_all_stations(self) -> list[AustrianAirQualityStation]:
         """All reporting stations in Austria, fetched at most once per flow."""

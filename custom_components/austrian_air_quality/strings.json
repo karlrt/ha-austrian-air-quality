@@ -6,8 +6,7 @@
         "title": "Find a measuring station",
         "menu_options": {
           "location": "Search on the map (by radius)",
-          "name": "Search by station name",
-          "radiation": "Radiation early warning system"
+          "name": "Search by station name"
         }
       },
       "location": {
@@ -25,6 +24,7 @@
       },
       "station": {
         "title": "Select measuring station",
+        "description": "☢ marks a radiation station: it measures the ambient gamma dose rate instead of air quality. Its distance is approximate.",
         "data": {
           "station_id": "Measuring station"
         }
@@ -66,10 +66,12 @@
         }
       },
       "radiation": {
-        "title": "Select radiation station",
-        "description": "Stations of the Austrian radiation early warning system, nearest to your home first. The value is the hourly mean of the ambient gamma dose rate.\n\nThe source publishes no coordinates. Position and distance are calculated from the map image and are accurate to about 1 km, 4 km at worst.",
-        "data": {
-          "station_id": "Radiation station"
+        "title": "Review radiation station",
+        "description": "**{station}**\n\nAustrian radiation early warning system\n\nDistance: {distance}\n\nAmbient dose rate: {value} (hourly mean, {time})\n\nThe source publishes no coordinates. Position and distance are calculated from its map image and are accurate to about 1 km, 4 km at worst.",
+        "menu_options": {
+          "radiation_confirm": "Add this station",
+          "station": "Pick a different station",
+          "user": "Start a new search"
         }
       }
     },
@@ -78,13 +80,12 @@
       "no_stations": "No measuring station found. Increase the search radius or change the search term.",
       "all_configured": "All matching measuring stations are already set up.",
       "too_many_stations": "Too many matches. Please enter a more specific search term.",
+      "air_unavailable": "The air quality stations cannot be reached right now. The list only contains radiation stations.",
+      "radiation_unavailable": "The radiation early warning system cannot be reached right now. The list only contains air quality stations.",
       "unknown": "Unexpected error."
     },
     "abort": {
-      "already_configured": "This measuring station is already configured.",
-      "cannot_connect": "Failed to connect to the data source.",
-      "no_stations": "No measuring station found. Increase the search radius or change the search term.",
-      "all_configured": "All matching measuring stations are already set up."
+      "already_configured": "This measuring station is already configured."
     }
   },
   "entity": {

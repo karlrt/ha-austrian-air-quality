@@ -369,10 +369,13 @@ Messstation wird ein Eintrag angelegt. Die Messstelle kann auf zwei Wegen gesuch
 - **Nach Stationsname** – einen Teil des Namens oder der Adresse eingeben, z. B. `Graz` oder
   `Stephansplatz`.
 
+Beide Wege finden Luftmessstationen und Strahlenmessstationen, siehe
+[Strahlenfrühwarnsystem](#strahlenfrühwarnsystem-testphase).
+
 Die Trefferliste zeigt bereits, welche Werte jede Station liefert. Nach der Auswahl folgt eine
 Detailansicht mit Adresse, Betreiber, Entfernung und den aktuellen Messwerten aller
 Schadstoffe, bevor der Eintrag angelegt wird. Bereits eingerichtete Messstellen werden
-ausgeblendet. Liefert eine Suche mehr als 25 Stationen, wird statt der Liste ein genauerer
+ausgeblendet. Liefert eine Suche mehr als 40 Stationen, wird statt der Liste ein genauerer
 Suchbegriff verlangt.
 
 Die Benutzeroberfläche gibt es auf Deutsch und Englisch.
@@ -442,8 +445,9 @@ verloren, und ein Sensor, der wegen einer solchen Messlücke fehlte, kommt zurü
 ## Strahlenfrühwarnsystem (Testphase)
 
 Neben der Luftqualität lassen sich Stationen des österreichischen Strahlenfrühwarnsystems
-hinzufügen: *Integration hinzufügen → Luftqualität Österreich → Strahlenfrühwarnsystem*. Jede
-wird zu einem Gerät mit einem Sensor, **Ortsdosisleistung**, dem Stundenmittel in nSv/h.
+hinzufügen. Sie erscheinen in derselben Karten- und Namenssuche wie die Luftmessstationen und
+sind in der Trefferliste mit ☢ gekennzeichnet. Jede wird zu einem Gerät mit einem Sensor,
+**Ortsdosisleistung**, dem Stundenmittel in nSv/h.
 
 - **Quelle:** die öffentliche Karte unter [mb.strahlenschutz.gv.at](https://mb.strahlenschutz.gv.at)
   des Ministeriums (BMLUK). Die Werte werden automatisch und ungeprüft übertragen. Auch diese

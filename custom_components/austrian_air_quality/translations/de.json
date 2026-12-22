@@ -6,8 +6,7 @@
         "title": "Messstation finden",
         "menu_options": {
           "location": "Auf der Karte suchen (Umkreis)",
-          "name": "Nach Stationsname suchen",
-          "radiation": "Strahlenfrühwarnsystem"
+          "name": "Nach Stationsname suchen"
         }
       },
       "location": {
@@ -25,6 +24,7 @@
       },
       "station": {
         "title": "Messstation auswählen",
+        "description": "☢ steht für eine Strahlenmessstation: Sie misst die Ortsdosisleistung (Gammastrahlung) statt der Luftqualität. Ihre Entfernung ist ein Näherungswert.",
         "data": {
           "station_id": "Messstation"
         }
@@ -66,10 +66,12 @@
         }
       },
       "radiation": {
-        "title": "Strahlenmessstation auswählen",
-        "description": "Stationen des österreichischen Strahlenfrühwarnsystems, die nächstgelegenen zuerst. Der Wert ist das Stundenmittel der Ortsdosisleistung (Gammastrahlung).\n\nDie Quelle veröffentlicht keine Geokoordinaten. Position und Entfernung sind aus dem Kartenbild berechnet und auf etwa 1 km genau, im ungünstigsten Fall 4 km.",
-        "data": {
-          "station_id": "Strahlenmessstation"
+        "title": "Strahlenmessstation prüfen",
+        "description": "**{station}**\n\nStrahlenfrühwarnsystem Österreich\n\nEntfernung: {distance}\n\nOrtsdosisleistung: {value} (Stundenmittel, {time})\n\nDie Quelle veröffentlicht keine Geokoordinaten. Position und Entfernung sind aus ihrem Kartenbild berechnet und auf etwa 1 km genau, im ungünstigsten Fall 4 km.",
+        "menu_options": {
+          "radiation_confirm": "Messstation hinzufügen",
+          "station": "Andere Messstation wählen",
+          "user": "Neue Suche starten"
         }
       }
     },
@@ -78,13 +80,12 @@
       "no_stations": "Keine Messstelle gefunden. Vergrößere den Suchradius oder ändere den Suchbegriff.",
       "all_configured": "Alle passenden Messstationen sind bereits eingerichtet.",
       "too_many_stations": "Zu viele Treffer. Bitte gib einen genaueren Suchbegriff ein.",
+      "air_unavailable": "Die Luftmessstationen sind derzeit nicht erreichbar. Die Liste enthält nur Strahlenmessstationen.",
+      "radiation_unavailable": "Das Strahlenfrühwarnsystem ist derzeit nicht erreichbar. Die Liste enthält nur Luftmessstationen.",
       "unknown": "Unerwarteter Fehler."
     },
     "abort": {
-      "already_configured": "Diese Messstation ist bereits eingerichtet.",
-      "cannot_connect": "Verbindung zur Datenquelle fehlgeschlagen.",
-      "no_stations": "Keine Messstelle gefunden. Vergrößere den Suchradius oder ändere den Suchbegriff.",
-      "all_configured": "Alle passenden Messstationen sind bereits eingerichtet."
+      "already_configured": "Diese Messstation ist bereits eingerichtet."
     }
   },
   "entity": {
