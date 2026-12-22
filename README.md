@@ -425,6 +425,22 @@ Existing entries are given a selection automatically when they update: everythin
 already have, plus everything their station reports on the first fetch afterwards. Nothing is
 lost, and a sensor that went missing through such a gap comes back.
 
+## Radiation early warning system (test phase)
+
+Besides air quality, stations of the Austrian radiation early warning system can be added:
+*Add Integration → Luftqualität Österreich → Radiation early warning system*. Each one becomes
+a device with one sensor, **Ambient dose rate**, the hourly mean of the gamma dose rate in nSv/h.
+
+- **Source:** the public map at [mb.strahlenschutz.gv.at](https://mb.strahlenschutz.gv.at),
+  published by the ministry (BMLUK). The values are transmitted automatically and unchecked.
+  This interface is undocumented too, and permission to use it is still being requested.
+- **Load:** one request every 30 minutes answers for all stations, however many are set up.
+- **Coordinates are approximate.** The source only publishes pixel positions on its map image.
+  The integration calculates latitude and longitude from them: about 1 km off the town centre
+  in the median, up to 4 km at worst. The sensor carries `coordinates_approximate: true`.
+- **Not a warning system.** 70 to 200 nSv/h is the usual range in Austria, and heavy rain
+  raises it for a while. In an emergency follow the official channels only.
+
 ## Station on a map
 
 Each station also gets a **Coordinates** diagnostic entity – when it is enabled in the

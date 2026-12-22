@@ -439,6 +439,22 @@ Bestehende Einträge bekommen beim Update automatisch eine Auswahl: alles, was s
 haben, plus alles, was ihre Station beim ersten Abruf danach meldet. Es geht also nichts
 verloren, und ein Sensor, der wegen einer solchen Messlücke fehlte, kommt zurück.
 
+## Strahlenfrühwarnsystem (Testphase)
+
+Neben der Luftqualität lassen sich Stationen des österreichischen Strahlenfrühwarnsystems
+hinzufügen: *Integration hinzufügen → Luftqualität Österreich → Strahlenfrühwarnsystem*. Jede
+wird zu einem Gerät mit einem Sensor, **Ortsdosisleistung**, dem Stundenmittel in nSv/h.
+
+- **Quelle:** die öffentliche Karte unter [mb.strahlenschutz.gv.at](https://mb.strahlenschutz.gv.at)
+  des Ministeriums (BMLUK). Die Werte werden automatisch und ungeprüft übertragen. Auch diese
+  Schnittstelle ist undokumentiert, die Freigabe zur Nutzung wird erst angefragt.
+- **Last:** Eine Abfrage alle 30 Minuten liefert alle Stationen, egal wie viele eingerichtet sind.
+- **Koordinaten sind Näherungswerte.** Die Quelle veröffentlicht nur Pixelpositionen auf ihrem
+  Kartenbild. Die Integration rechnet daraus Breite und Länge: im Median rund 1 km neben dem
+  Ortszentrum, im ungünstigsten Fall 4 km. Der Sensor trägt `coordinates_approximate: true`.
+- **Kein Warnsystem.** 70 bis 200 nSv/h sind in Österreich üblich, starker Regen erhöht den
+  Wert vorübergehend. Im Ernstfall gelten nur die amtlichen Kanäle.
+
 ## Station auf der Karte
 
 Jede Station bekommt zusätzlich eine Diagnose-Entität **Koordinaten** – sofern in der

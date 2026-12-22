@@ -122,6 +122,9 @@
           "very_poor": "mdi:alert-outline",
           "extremely_poor": "mdi:alert-octagon-outline"
         }
+      },
+      "dose_rate": {
+        "default": "mdi:radioactive"
       }
     }
   }

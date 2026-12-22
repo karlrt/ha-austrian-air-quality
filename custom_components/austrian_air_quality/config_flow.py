@@ -46,6 +46,7 @@ from .const import (
     AT_BBOX,
     CONF_ADVANCED,
     CONF_DAILY,
+    CONF_KIND,
     CONF_LOCATION,
     CONF_QUERY,
     CONF_STATION_ID,
@@ -53,6 +54,7 @@ from .const import (
     DATA_PREFETCHED,
     DEFAULT_RADIUS_KM,
     DOMAIN,
+    KIND_RADIATION,
     MAX_RADIUS_KM,
     MEASUREMENT_KEYS,
     OPT_INDEXES,
@@ -61,6 +63,7 @@ from .const import (
     OPT_STATION_INDEX,
     POLLUTANT_LABELS,
 )
+from .radiation import RadiationStation, async_fetch_stations
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -158,6 +161,12 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
         """Let an existing station be changed after the fact."""
         return AustrianAirQualityOptionsFlow()
 
+    @classmethod
+    @callback
+    def async_supports_options_flow(cls, config_entry: ConfigEntry) -> bool:
+        """A radiation station has a single value, so nothing to choose."""
+        return config_entry.data.get(CONF_KIND) != KIND_RADIATION
+
     def __init__(self) -> None:
         """Initialize flow state."""
         self._candidates: list[AustrianAirQualityStation] = []
@@ -167,13 +176,92 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
         self._prefetch: asyncio.Task[AustrianAirQualityStation | None] | None = None
         self._prefetch_for: str | None = None
         self._options: dict[str, Any] = {}
+        self._radiation: dict[str, RadiationStation] = {}
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Let the user pick how to look for a station."""
         return self.async_show_menu(
-            step_id="user", menu_options=["location", "name"]
+            step_id="user", menu_options=["location", "name", "radiation"]
+        )
+
+    async def async_step_radiation(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick a station of the radiation early warning system.
+
+        One list of all of them, nearest first: the whole network fits into
+        one answer, so a search step would only stand in the way.
+        """
+        if user_input is not None:
+            station = self._radiation[user_input[CONF_STATION_ID]]
+            await self.async_set_unique_id(f"radiation_{station.station_id}")
+            self._abort_if_unique_id_configured()
+            return self.async_create_entry(
+                title=station.name,
+                data={
+                    CONF_KIND: KIND_RADIATION,
+                    CONF_STATION_ID: station.station_id,
+                    CONF_STATION_NAME: station.name,
+                },
+            )
+
+        try:
+            stations = await async_fetch_stations(async_get_clientsession(self.hass))
+        except AustrianAirQualityApiError as err:
+            _LOGGER.warning("Radiation station list failed: %s", err)
+            return self.async_abort(reason="cannot_connect")
+
+        configured = self._async_current_ids()
+        self._radiation = {
+            station_id: station
+            for station_id, station in stations.items()
+            if f"radiation_{station_id}" not in configured
+        }
+        if not self._radiation:
+            return self.async_abort(
+                reason="all_configured" if stations else "no_stations"
+            )
+
+        distances = self._distances_from_home(self._radiation.values())
+        options = [
+            SelectOptionDict(
+                value=station.station_id,
+                label=" · ".join(
+                    part
+                    for part in (
+                        station.name,
+                        # Whole kilometres: the position is good to about one.
+                        f"~{distances[station.station_id]:.0f} km"
+                        if station.station_id in distances
+                        else None,
+                        f"{station.value:g} nSv/h"
+                        if station.value is not None
+                        else None,
+                    )
+                    if part
+                ),
+            )
+            for station in sorted(
+                self._radiation.values(),
+                key=lambda station: (
+                    distances.get(station.station_id, float("inf")),
+                    station.name,
+                ),
+            )
+        ]
+        return self.async_show_form(
+            step_id="radiation",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_STATION_ID): SelectSelector(
+                        SelectSelectorConfig(
+                            options=options, mode=SelectSelectorMode.DROPDOWN
+                        )
+                    )
+                }
+            ),
         )
 
     async def async_step_location(
@@ -605,7 +693,7 @@ class AustrianAirQualityConfigFlow(ConfigFlow, domain=DOMAIN):
         self._cancel_prefetch()
 
     def _distances_from_home(
-        self, stations: list[AustrianAirQualityStation]
+        self, stations: Iterable[AustrianAirQualityStation | RadiationStation]
     ) -> dict[str, float]:
         """Distance of each station to the Home Assistant home coordinates."""
         home_lat = self.hass.config.latitude

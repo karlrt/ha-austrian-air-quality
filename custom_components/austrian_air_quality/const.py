@@ -12,10 +12,21 @@ ATTRIBUTION: Final = (
     "Data: Umweltbundesamt (Environment Agency Austria), luft.umweltbundesamt.at"
 )
 
+RADIATION_MANUFACTURER: Final = "BMLUK Strahlenfrühwarnsystem"
+RADIATION_ATTRIBUTION: Final = (
+    "Data: Austrian radiation early warning system (BMLUK), "
+    "mb.strahlenschutz.gv.at; automatically transmitted, unchecked"
+)
+
 CONF_STATION_ID: Final = "station_id"
 CONF_STATION_NAME: Final = "station_name"
 CONF_LOCATION: Final = "location"
 CONF_QUERY: Final = "query"
+
+# What an entry stands for. Only written for radiation stations; an entry
+# without it is an air quality station, which is all there was before.
+CONF_KIND: Final = "kind"
+KIND_RADIATION: Final = "radiation"
 
 # State attributes of the pollutant sensors. latitude and longitude are the
 # names the map card looks for, so they have to stay exactly these.
@@ -25,6 +36,9 @@ ATTR_OWNER: Final = "owner"
 ATTR_MEASURED_AT: Final = "measured_at"
 ATTR_ALTITUDE: Final = "altitude"
 ATTR_VALUE_CLASS: Final = "value_class"
+
+# On radiation sensors: the position is calculated, not published.
+ATTR_COORDINATES_APPROXIMATE: Final = "coordinates_approximate"
 
 # Attributes of the EAQI index sensors.
 ATTR_DOMINANT_POLLUTANT: Final = "dominant_pollutant"
@@ -51,6 +65,9 @@ DATA_PREFETCHED: Final = "prefetched_stations"
 # The one fetch cycle all entries of this installation share, kept under this
 # key so the second station finds the cycle the first one set up.
 DATA_HUB: Final = "hub"
+
+# The coordinator all radiation entries of this installation share.
+DATA_RADIATION: Final = "radiation"
 
 # How long such a handoff stays usable. Long enough to cover a user who reads
 # the review screen for a while, short enough that the entry never starts up

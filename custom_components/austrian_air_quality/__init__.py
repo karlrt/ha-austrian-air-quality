@@ -11,10 +11,12 @@ from homeassistant.util import dt as dt_util
 from . import schedule, selection
 from .api import AustrianAirQualityApi, AustrianAirQualityStation
 from .const import (
+    CONF_KIND,
     CONF_STATION_ID,
     DATA_HUB,
     DATA_PREFETCHED,
     DOMAIN,
+    KIND_RADIATION,
     PREFETCH_MAX_AGE,
 )
 from .coordinator import (
@@ -23,12 +25,21 @@ from .coordinator import (
     AustrianAirQualityCoordinator,
     AustrianAirQualityHub,
 )
+from .radiation_coordinator import async_get_radiation_coordinator
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: AustrianAirQualityConfigEntry) -> bool:
     """Set up a configuration entry."""
+    if entry.data.get(CONF_KIND) == KIND_RADIATION:
+        # Another source with one value per station: no selection, no hub.
+        radiation = async_get_radiation_coordinator(hass)
+        await radiation.async_ensure_data()
+        entry.runtime_data = radiation
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        return True
+
     hub = await _async_hub(hass)
 
     coordinator = AustrianAirQualityCoordinator(

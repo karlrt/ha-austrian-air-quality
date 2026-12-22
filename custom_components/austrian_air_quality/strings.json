@@ -6,7 +6,8 @@
         "title": "Find a measuring station",
         "menu_options": {
           "location": "Search on the map (by radius)",
-          "name": "Search by station name"
+          "name": "Search by station name",
+          "radiation": "Radiation early warning system"
         }
       },
       "location": {
@@ -63,6 +64,13 @@
           "indexes": "A sub-index needs the current value of its pollutant. That value is fetched for it even when the measurement itself is not selected.",
           "location_entity": "An entity carrying the coordinates of the measuring site, for the map card on a dashboard. Without it the station cannot be shown on a map."
         }
+      },
+      "radiation": {
+        "title": "Select radiation station",
+        "description": "Stations of the Austrian radiation early warning system, nearest to your home first. The value is the hourly mean of the ambient gamma dose rate.\n\nThe source publishes no coordinates. Position and distance are calculated from the map image and are accurate to about 1 km, 4 km at worst.",
+        "data": {
+          "station_id": "Radiation station"
+        }
       }
     },
     "error": {
@@ -73,7 +81,10 @@
       "unknown": "Unexpected error."
     },
     "abort": {
-      "already_configured": "This measuring station is already configured."
+      "already_configured": "This measuring station is already configured.",
+      "cannot_connect": "Failed to connect to the data source.",
+      "no_stations": "No measuring station found. Increase the search radius or change the search term.",
+      "all_configured": "All matching measuring stations are already set up."
     }
   },
   "entity": {
@@ -191,6 +202,9 @@
       },
       "station_location": {
         "name": "Coordinates"
+      },
+      "dose_rate": {
+        "name": "Ambient dose rate"
       }
     }
   },

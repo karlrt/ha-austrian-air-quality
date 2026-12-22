@@ -27,6 +27,7 @@ from .api import AustrianAirQualityMeasurement
 from .const import (
     ATTR_ALTITUDE,
     ATTR_AVERAGING_BASIS,
+    ATTR_COORDINATES_APPROXIMATE,
     ATTR_DOMINANT_POLLUTANT,
     ATTR_INDEX_BASIS,
     ATTR_INDEX_COMPLETE,
@@ -39,11 +40,14 @@ from .const import (
     ATTR_VALUE_CLASS,
     ATTRIBUTION,
     AVERAGING_BASIS,
+    CONF_KIND,
+    CONF_STATION_ID,
     CONF_STATION_NAME,
     DOMAIN,
     KEY_STATION_INDEX,
     KEY_STATION_INDEX_LEVEL,
     KEY_STATION_LOCATION,
+    KIND_RADIATION,
     MANUFACTURER,
     MEANTYPE_CURRENT,
     MEANTYPES,
@@ -54,10 +58,17 @@ from .const import (
     POLLUTANT_PM10,
     POLLUTANT_PM25,
     POLLUTANT_SO2,
+    RADIATION_ATTRIBUTION,
+    RADIATION_MANUFACTURER,
     index_key,
     measurement_key,
 )
 from .coordinator import AustrianAirQualityConfigEntry, AustrianAirQualityCoordinator
+from .radiation import RadiationStation
+from .radiation_coordinator import RadiationConfigEntry, RadiationCoordinator
+
+# Home Assistant has no unit constant and no device class for a dose rate.
+UNIT_DOSE_RATE = "nSv/h"
 
 # Values without any threshold class carry this placeholder instead of leaving
 # the field out, so it must not become an attribute.
@@ -180,6 +191,10 @@ async def async_setup_entry(
     reporting a new pollutant would never gain it. Whether a sensor has a value
     is a separate matter, settled at runtime by its ``available`` property.
     """
+    if entry.data.get(CONF_KIND) == KIND_RADIATION:
+        async_add_entities([RadiationSensor(entry.runtime_data, entry)])
+        return
+
     coordinator = entry.runtime_data
     options = entry.options
 
@@ -432,3 +447,60 @@ class AustrianAirQualityLocationSensor(AustrianAirQualityEntity, SensorEntity):
         if latitude is None or longitude is None:
             return None
         return f"{latitude:.5f}, {longitude:.5f}"
+
+
+class RadiationSensor(CoordinatorEntity[RadiationCoordinator], SensorEntity):
+    """Ambient gamma dose rate at a station of the early warning system."""
+
+    _attr_has_entity_name = True
+    _attr_attribution = RADIATION_ATTRIBUTION
+    _attr_translation_key = "dose_rate"
+    _attr_native_unit_of_measurement = UNIT_DOSE_RATE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+
+    def __init__(
+        self, coordinator: RadiationCoordinator, entry: RadiationConfigEntry
+    ) -> None:
+        """Initialize sensor."""
+        super().__init__(coordinator)
+        self._station_id: str = entry.data[CONF_STATION_ID]
+        self._attr_unique_id = f"radiation_{self._station_id}_dose_rate"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"radiation_{self._station_id}")},
+            name=entry.data[CONF_STATION_NAME],
+            manufacturer=RADIATION_MANUFACTURER,
+            model="Radiation monitoring station",
+        )
+
+    @property
+    def _station(self) -> RadiationStation | None:
+        """This station in the shared answer, if it is in there."""
+        return (self.coordinator.data or {}).get(self._station_id)
+
+    @property
+    def available(self) -> bool:
+        """Whether the station currently delivers a value."""
+        station = self._station
+        return super().available and station is not None and station.value is not None
+
+    @property
+    def native_value(self) -> float | None:
+        """Hourly mean of the dose rate."""
+        station = self._station
+        return station.value if station else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Time of the reading and the calculated position."""
+        attributes: dict[str, Any] = {ATTR_STATION_ID: self._station_id}
+        station = self._station
+        if station is None:
+            return attributes
+        if station.measured_at is not None:
+            attributes[ATTR_MEASURED_AT] = station.measured_at.isoformat()
+        if station.latitude is not None and station.longitude is not None:
+            attributes[ATTR_LATITUDE] = station.latitude
+            attributes[ATTR_LONGITUDE] = station.longitude
+            attributes[ATTR_COORDINATES_APPROXIMATE] = True
+        return attributes
